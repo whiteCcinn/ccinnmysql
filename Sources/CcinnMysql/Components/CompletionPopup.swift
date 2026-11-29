@@ -360,9 +360,16 @@ private final class CompletionRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.appAccent.setFill()
+        CompletionColors.selectedGround.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
     }
+}
+
+/// The selected row's colours. In dark mode the accent colour is light, so the text on it is dark.
+enum CompletionColors {
+    static let selectedGround = NSColor.appAccent
+    static let selectedText = NSColor.adaptive(light: .white, dark: .hex(0x06272D))
+    static let selectedDetail = NSColor.adaptive(light: .white.withAlphaComponent(0.85), dark: .hex(0x06272D).withAlphaComponent(0.85))
 }
 
 /// How a kind of item is shown.
@@ -461,7 +468,7 @@ private final class CompletionCellView: NSView {
 
     private func updateIconColor() {
         guard let item else { return }
-        icon.contentTintColor = isSelected ? Self.selectedText : CompletionKindStyle(item.kind).color
+        icon.contentTintColor = isSelected ? CompletionColors.selectedText : CompletionKindStyle(item.kind).color
     }
 
     override func layout() {
@@ -480,7 +487,7 @@ private final class CompletionCellView: NSView {
         let room = available - labelWidth - 2 * Self.spacing
         guard room >= Self.smallestDetail else { return }
         let text = NSAttributedString(string: detail, attributes: [
-            .font: Self.detailFont, .foregroundColor: isSelected ? Self.selectedText.withAlphaComponent(0.85) : NSColor.secondaryLabelColor,
+            .font: Self.detailFont, .foregroundColor: isSelected ? CompletionColors.selectedDetail : NSColor.secondaryLabelColor,
             .paragraphStyle: Self.detailParagraph,
         ])
         draw(text, height: text.size().height, in: NSRect(x: bounds.width - Self.inset - room, y: 0, width: room, height: bounds.height))
@@ -494,10 +501,10 @@ private final class CompletionCellView: NSView {
 
     private func attributedLabel(of item: CompletionItem) -> NSAttributedString {
         let font = item.kind == .keyword ? Self.keywordFont : Self.labelFont
-        let color = isSelected ? Self.selectedText : NSColor.labelColor
+        let color = isSelected ? CompletionColors.selectedText : NSColor.labelColor
         let text = NSMutableAttributedString(string: item.label, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: Self.labelParagraph])
         let whole = 0..<text.length
-        let matched: [NSAttributedString.Key: Any] = [.font: Self.boldLabelFont, .foregroundColor: isSelected ? Self.selectedText : NSColor.appAccent]
+        let matched: [NSAttributedString.Key: Any] = [.font: Self.boldLabelFont, .foregroundColor: isSelected ? CompletionColors.selectedText : NSColor.appAccent]
         for range in item.matchedRanges {
             let letters = range.clamped(to: whole)
             guard !letters.isEmpty else { continue }
@@ -506,8 +513,6 @@ private final class CompletionCellView: NSView {
         return text
     }
 
-    /// On the accent colour, which is light in dark mode.
-    private static let selectedText = NSColor.adaptive(light: .white, dark: .hex(0x06272D))
     private static let labelParagraph = paragraph(.byTruncatingTail, .left)
     private static let detailParagraph = paragraph(.byTruncatingMiddle, .right)
 

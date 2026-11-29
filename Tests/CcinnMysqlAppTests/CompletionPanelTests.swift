@@ -81,6 +81,52 @@ extension CompletionPopupTests {
         #expect(try pixels(table(first)) != pixels(table(none)))
     }
 
+    /// WCAG contrast of `text` on `ground`.
+    private func contrast(_ text: NSColor, on ground: NSColor) throws -> CGFloat {
+        func luminance(_ color: NSColor) throws -> CGFloat {
+            let rgb = try #require(color.usingColorSpace(.sRGB))
+            func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        }
+        let lights = try [luminance(text), luminance(ground)].sorted()
+        return (lights[1] + 0.05) / (lights[0] + 0.05)
+    }
+
+    @Test func theSelectedRowIsReadableInLightAndDark() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
+            let appearance = try #require(NSAppearance(named: name))
+            var resolved: [NSColor] = []
+            appearance.performAsCurrentDrawingAppearance {
+                let colors = [CompletionColors.selectedText, CompletionColors.selectedGround, CompletionColors.selectedDetail]
+                resolved = colors.compactMap { $0.usingColorSpace(.sRGB) }
+            }
+            try #require(resolved.count == 3)
+            let (text, ground, detail) = (resolved[0], resolved[1], resolved[2])
+            #expect(try contrast(text, on: ground) >= 4.5, "\(name.rawValue)")
+            // The detail is translucent: what is seen is it over the row.
+            let seen = try #require(ground.blended(withFraction: detail.alphaComponent, of: detail.withAlphaComponent(1)))
+            #expect(try contrast(seen, on: ground) >= 4.5, "\(name.rawValue), detail")
+        }
+    }
+
+    // AppKit de-emphasises the selection of a window that is not key, which the panel never is.
+    @Test func theSelectedRowLooksTheSameWhenItsWindowIsNotKey() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let panel = panel([completionItem("orders", detail: "table", matching: [0..<3]), completionItem("customers")])
+            panel.appearance = NSAppearance(named: name)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            #expect(!panel.isKeyWindow)
+            let rowView = try #require(table(panel).rowView(atRow: 0, makeIfNecessary: true))
+            var rendered: [Data] = []
+            for isEmphasized in [true, false] {
+                rowView.isEmphasized = isEmphasized
+                rowView.needsDisplay = true
+                rendered.append(try pixels(rowView))
+            }
+            #expect(rendered.first == rendered.last, "\(name.rawValue)")
+        }
+    }
+
     @Test func everyKindHasItsIcon() throws {
         for kind in CompletionKindStyle.allKinds {
             let style = CompletionKindStyle(kind)
@@ -187,7 +233,7 @@ extension CompletionPopupTests {
         #expect(table.visibleRect.contains(table.rect(ofRow: 0)))
     }
 
-    @Test func theFrameStaysWhileTheListNarrowsAndOnBothSides() throws {
+    @Test func theEdgeAtTheLineStaysWhileTheHeightFitsTheRowsOnBothSides() throws {
         for flipped in [false, true] {
             let script = ScriptedProvider((0..<12).map { completionItem("o\($0)") } + [completionItem("orders")])
             let harness = EditorHarness("select ", completionProvider: script.provider)
@@ -200,7 +246,16 @@ extension CompletionPopupTests {
             #expect((opened.minY > caret.minY) == flipped, "above the line only when there is no room below")
             harness.typeAtCaret("rd")
             #expect(harness.listedLabels == ["orders"])
+            let narrowed = try #require(harness.panel).frame
+            #expect(narrowed.height == opened.height - 8 * CompletionPanel.rowHeight, "one row of nine")
+            #expect(narrowed.width == opened.width && narrowed.minX == opened.minX)
+            #expect(flipped ? narrowed.minY == opened.minY : narrowed.maxY == opened.maxY)
+            for _ in 0..<2 { harness.textView.deleteBackward(nil) }
             #expect(harness.panel?.frame == opened)
+            let widened = try #require(harness.panel)
+            widened.contentView?.layoutSubtreeIfNeeded()
+            let table = try table(widened)
+            #expect(table.rows(in: table.visibleRect).length == CompletionPanel.visibleRows, "and shows nine rows again")
         }
     }
 

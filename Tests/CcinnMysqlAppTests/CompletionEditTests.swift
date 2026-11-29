@@ -172,29 +172,67 @@ struct CompletionPlacementTests {
         #expect(frame.minX == anchor.minX - CompletionPlacement.labelInset, "labels line up with the typed name")
     }
 
-    @Test func aboveWhenThereIsNoRoomBelowAndItStaysThereWhileTheListNarrows() throws {
+    /// The frames of a list that opens with nine rows, narrows to one and widens again (Backspace), at `anchor`.
+    private func narrowedAndWidened(at anchor: NSRect) throws -> (opened: NSRect, narrowed: NSRect, widened: NSRect) {
         var placement = CompletionPlacement()
-        let anchor = NSRect(x: 300, y: 100, width: 0, height: 16)
-        let openedPlaced = placement.frame(for: NSSize(width: 400, height: 200), at: anchor, in: screen)
-        let opened = try #require(openedPlaced)
-        #expect(opened.minY == anchor.maxY + CompletionPlacement.gap)
-        let narrowedPlaced = placement.frame(for: NSSize(width: 320, height: 34), at: anchor, in: screen)
-        let narrowed = try #require(narrowedPlaced)
-        #expect(narrowed == opened, "one row would fit below, but the list neither jumps nor shrinks under the eye")
+        let nine = NSSize(width: 500, height: 226)
+        let opened = placement.frame(for: nine, at: anchor, in: screen)
+        let narrowed = placement.frame(for: NSSize(width: 320, height: 34), at: anchor, in: screen)
+        let widened = placement.frame(for: nine, at: anchor, in: screen)
+        return (try #require(opened), try #require(narrowed), try #require(widened))
     }
 
-    @Test func theSizeOnlyGrowsUntilTheListCloses() throws {
+    @Test func belowTheLineTheTopEdgeStaysWhileTheHeightFitsTheRows() throws {
+        let anchor = NSRect(x: 300, y: 500, width: 0, height: 16)
+        let frames = try narrowedAndWidened(at: anchor)
+        #expect(frames.opened.maxY == anchor.minY - CompletionPlacement.gap)
+        #expect(frames.narrowed.height == 34)
+        #expect(frames.narrowed.maxY == frames.opened.maxY)
+        #expect(frames.widened == frames.opened)
+    }
+
+    @Test func aboveTheLineTheBottomEdgeStaysAndTheListNeverFlips() throws {
+        let anchor = NSRect(x: 300, y: 100, width: 0, height: 16)
+        let frames = try narrowedAndWidened(at: anchor)
+        #expect(frames.opened.minY == anchor.maxY + CompletionPlacement.gap, "no room for nine rows below")
+        #expect(frames.narrowed.height == 34, "one row would fit below, but the list stays above")
+        #expect(frames.narrowed.minY == frames.opened.minY)
+        #expect(frames.widened == frames.opened)
+    }
+
+    @Test func theWidthOnlyGrowsWhileOneNameIsTyped() throws {
+        for y in [100.0, 500] {
+            let frames = try narrowedAndWidened(at: NSRect(x: 300, y: y, width: 0, height: 16))
+            #expect(frames.narrowed.width == 500)
+            #expect(frames.narrowed.minX == frames.opened.minX)
+        }
         var placement = CompletionPlacement()
         let anchor = NSRect(x: 300, y: 600, width: 0, height: 16)
         _ = placement.frame(for: NSSize(width: 350, height: 60), at: anchor, in: screen)
-        let grownPlaced = placement.frame(for: NSSize(width: 500, height: 220), at: anchor, in: screen)
-        let grown = try #require(grownPlaced)
-        #expect(grown.size == NSSize(width: 500, height: 220))
-        #expect(grown.maxY == anchor.minY - CompletionPlacement.gap)
+        let grown = placement.frame(for: NSSize(width: 500, height: 220), at: anchor, in: screen)
+        #expect(grown?.size == NSSize(width: 500, height: 220))
         placement = CompletionPlacement()
-        let reopenedPlaced = placement.frame(for: NSSize(width: 350, height: 60), at: anchor, in: screen)
-        let reopened = try #require(reopenedPlaced)
-        #expect(reopened.size == NSSize(width: 350, height: 60))
+        let reopened = placement.frame(for: NSSize(width: 350, height: 60), at: anchor, in: screen)
+        #expect(reopened?.size == NSSize(width: 350, height: 60), "the next name starts over")
+    }
+
+    // Opened with one row right above the screen's edge: the side stays, the rows that do not fit scroll.
+    @Test func aListThatWidensAtAScreenEdgeKeepsItsSideAndGetsTheRoomThereIs() throws {
+        for (y, below) in [(100.0, true), (700, false)] {
+            let anchor = NSRect(x: 300, y: y, width: 0, height: 16)
+            var placement = CompletionPlacement()
+            // A screen with no more room on the other side, so that the short list opens towards the near edge.
+            let near = below ? NSRect(x: 0, y: 0, width: 1_000, height: 180) : NSRect(x: 0, y: 640, width: 1_000, height: 160)
+            let openedPlaced = placement.frame(for: NSSize(width: 400, height: 34), at: anchor, in: near)
+            let widenedPlaced = placement.frame(for: NSSize(width: 400, height: 226), at: anchor, in: near)
+            let opened = try #require(openedPlaced)
+            let widened = try #require(widenedPlaced)
+            #expect(near.contains(widened))
+            #expect(widened.height < 226)
+            #expect(widened.maxY == opened.maxY, "\(y): the list is below its line here, and its top edge stays")
+            let narrowed = placement.frame(for: NSSize(width: 400, height: 34), at: anchor, in: near)
+            #expect(narrowed == opened)
+        }
     }
 
     @Test func staysOnTheScreen() throws {
