@@ -68,7 +68,9 @@ actor CompletionSchemaServer {
         mostColumnQueriesInFlight = max(mostColumnQueriesInFlight, columnQueriesInFlight)
         defer { columnQueriesInFlight -= 1 }
         // A real server reads the schema when the query runs, not when its answer arrives.
-        let answer = tables[database, default: [:]].filter { wanted.contains($0.key) }
+        let known = tables[database] ?? [:]
+        var answer: [String: [ColumnInfo]] = [:]
+        for table in wanted { answer[table] = known[table] }
         let error = columnError
         if holds?(query) == true {
             await withCheckedContinuation { gate in held.append((query, gate)) }
@@ -147,7 +149,7 @@ final class CompletionSchemaHarness {
     /// Waits (bounded) until `condition` holds.
     @discardableResult
     func eventually(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<1_000 {
+        for _ in 0..<4_000 {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }

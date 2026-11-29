@@ -4,21 +4,18 @@ import Testing
 
 @Suite("Foreign key queries")
 struct ForeignKeyQueryTests {
-    @Test func aWholeDatabaseIsOneQueryBoundToThatDatabase() {
+    // MySQL 5.7 opens every database's tables for a join with REFERENTIAL_CONSTRAINTS.
+    @Test func aWholeDatabaseIsOneQueryOfOneTable() {
         let sql = MySQLClient.foreignKeysQuery(schema: "sh'op", tables: nil)
-        #expect(sql.contains("k.TABLE_SCHEMA = 'sh''op'") || sql.contains("k.TABLE_SCHEMA = 'sh\\'op'"), "names are literals: \(sql)")
-        // Both tables are looked up in one schema: servers before MySQL 8.0 read every database's files otherwise.
-        #expect(sql.contains("k.CONSTRAINT_SCHEMA = "))
-        #expect(sql.contains("r.CONSTRAINT_SCHEMA = 'sh"))
+        #expect(!sql.contains("JOIN") && !sql.contains("REFERENTIAL_CONSTRAINTS"))
+        #expect(sql.contains("k.TABLE_SCHEMA = " + SQLText.literal("sh'op")), "names are literals: \(sql)")
         #expect(!sql.contains("TABLE_NAME IN"))
         #expect(sql.contains("ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION"))
     }
 
-    @Test func someTablesBoundBothSides() {
+    @Test func someTablesOnly() {
         let sql = MySQLClient.foreignKeysQuery(schema: "shop", tables: ["orders", "o'brien"])
-        #expect(sql.contains("k.TABLE_NAME IN ('orders', "))
-        #expect(sql.contains("r.TABLE_NAME IN ('orders', "))
-        #expect(!sql.contains("'o'brien'"), "quoted: \(sql)")
+        #expect(sql.contains("k.TABLE_NAME IN (" + SQLText.literal("orders") + ", " + SQLText.literal("o'brien") + ")"), "\(sql)")
     }
 
     @Test func informationSchemaReadsTableFilesBeforeMySQL8() {
