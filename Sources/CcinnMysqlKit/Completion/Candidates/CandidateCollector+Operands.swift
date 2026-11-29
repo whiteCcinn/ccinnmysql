@@ -86,7 +86,12 @@ extension CandidateCollector {
     private mutating func addUnscopedColumns() {
         guard let block = context.block, block.verb == .select, block.sources.isEmpty, let index = schema.currentIndex else { return }
         for entry in index.columnDirectory(schema.columnsByTable).entries {
-            add(entry.columns, relevance: CompletionRelevance.unscopedColumn, minimumPrefix: 2)
+            var part = CompletionPart(entry.columns, relevance: CompletionRelevance.unscopedColumn)
+            part.minimumPrefix = 2
+            // A word typed in full is not replaced by a column of a table nobody has named.
+            part.bestMatch = .prefix
+            part.finish = quoting
+            parts.append(part)
         }
     }
 
@@ -241,10 +246,10 @@ extension CandidateCollector {
         case .from, .on, .using, .where, .groupBy, .limit, .set, .values, .call: (takesAggregates, takesWindows) = (false, false)
         }
         if takesAggregates || context.isWidened {
-            add(FunctionItems.aggregates, relevance: takesAggregates ? CompletionRelevance.aggregate : CompletionRelevance.widened, finish: functionFinish)
+            add(FunctionItems.aggregates, relevance: CompletionRelevance.aggregate, isExtra: !takesAggregates, finish: functionFinish)
         }
         if takesWindows || context.isWidened {
-            add(FunctionItems.windows, relevance: takesWindows ? CompletionRelevance.windowFunction : CompletionRelevance.widened, finish: functionFinish)
+            add(FunctionItems.windows, relevance: CompletionRelevance.windowFunction, isExtra: !takesWindows, finish: functionFinish)
         }
         if let index = schema.currentIndex { addStoredFunctions(index) }
     }
@@ -260,10 +265,10 @@ extension CandidateCollector {
     private mutating func addWidenedTables() {
         let writer = TableWriter(context: context, taken: nil)
         if let index = schema.currentIndex {
-            add(index.tables, relevance: CompletionRelevance.widened)
-            add(index.views, relevance: CompletionRelevance.widened)
+            add(index.tables, relevance: CompletionRelevance.widened, isExtra: true)
+            add(index.views, relevance: CompletionRelevance.widened, isExtra: true)
         }
-        addQualifiedTables(.from, relevance: CompletionRelevance.widened, writer)
+        addQualifiedTables(.from, relevance: CompletionRelevance.widened, writer, isExtra: true)
     }
 
     // MARK: Join conditions

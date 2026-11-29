@@ -295,7 +295,7 @@ struct CompletionScopeTests {
     }
 
     @Test func manySourcesStayLinear() async {
-        let growth = await measureGrowth(size: 40, repeats: 12, make: { count -> SQLOutline in
+        let growth = await measureGrowth(size: 100, make: { count -> SQLOutline in
             let sources = (0..<count).map { Make.table($0 % 2 == 0 ? "customers" : "unloaded", alias: "t\($0)", at: $0..<($0 + 1)) }
             return SQLOutline(blocks: [Make.block(from: sources)])
         }, run: { outline in

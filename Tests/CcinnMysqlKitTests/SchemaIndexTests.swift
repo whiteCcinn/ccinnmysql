@@ -80,7 +80,7 @@ struct SchemaIndexTests {
     }
 
     @Test func buildingAnIndexStaysLinear() async {
-        let growth = await measureGrowth(size: 100, repeats: 12, make: { count in
+        let growth = await measureGrowth(size: 400, make: { count in
             (0..<count).map { SchemaSnapshot.ObjectEntry(name: "tbl_\($0 % 97)_report_\($0)", kind: .table) }
         }, run: { SchemaIndex(database: "big", objects: $0).tables.items.count })
         #expect(growth.isLinear, "\(growth)")

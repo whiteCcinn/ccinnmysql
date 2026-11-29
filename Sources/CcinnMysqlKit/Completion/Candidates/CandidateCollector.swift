@@ -17,6 +17,8 @@ struct CandidateCollector {
     /// Candidates made for this position, in the order they are listed while nothing is typed.
     var own: [CompletionCandidate] = []
     var keywords: [CompletionItem] = []
+    /// Keywords the grammar does not allow here, offered because everything was asked for.
+    var extraKeywords: [CompletionItem] = []
     /// Prepared candidates.
     var parts: [CompletionPart] = []
     var autoOpen = CompletionAutoOpen.whenTyping
@@ -71,12 +73,18 @@ struct CandidateCollector {
     }
 
     private var allParts: [CompletionPart] {
-        var keywordPart = CompletionPart(CompletionSegment(keywords.map { CompletionCandidate($0) }))
-        keywordPart.finish = { [letterCase] (item: CompletionItem, typed: String) -> CompletionItem in
+        let extra = keywordPart(extraKeywords, isExtra: true)
+        return [CompletionPart(CompletionSegment(own))] + parts + [keywordPart(keywords, isExtra: false), extra]
+    }
+
+    private func keywordPart(_ items: [CompletionItem], isExtra: Bool) -> CompletionPart {
+        var part = CompletionPart(CompletionSegment(items.map { CompletionCandidate($0) }))
+        part.isExtra = isExtra
+        part.finish = { [letterCase] (item: CompletionItem, typed: String) -> CompletionItem in
             guard letterCase.keywords.isLower(typed: typed) else { return item }
             return item.with(label: item.label.lowercased(), insertText: item.insertText.lowercased())
         }
-        return [CompletionPart(CompletionSegment(own))] + parts + [keywordPart]
+        return part
     }
 
     // MARK: Building blocks
@@ -87,16 +95,17 @@ struct CandidateCollector {
 
     /// `segment` as this position offers it.
     mutating func add(_ segment: CompletionSegment, relevance: Int, boosts: [Int: Int] = [:], minimumPrefix: Int = 0,
-                      finish: CompletionPart.Finish? = nil) {
+                      isExtra: Bool = false, finish: CompletionPart.Finish? = nil) {
         var part = CompletionPart(segment, relevance: relevance)
         part.boosts = boosts
         part.minimumPrefix = minimumPrefix
+        part.isExtra = isExtra
         part.finish = finish ?? quoting
         parts.append(part)
     }
 
     /// Prepared names are quoted where they must be; a back-quoted name takes every one quoted.
-    private var quoting: CompletionPart.Finish? {
+    var quoting: CompletionPart.Finish? {
         guard context.isQuoted else { return nil }
         return { (item: CompletionItem, _: String) -> CompletionItem in
             item.kind.isName ? item.with(insertText: SQLText.quoteIdentifier(item.label)) : item
@@ -127,7 +136,7 @@ struct CandidateCollector {
         guard context.isWidened else { return }
         let offered = Set(context.position.keywords)
         for word in SQLKeywords.all.subtracting(offered).sorted() {
-            keywords.append(KeywordItems.item(word, relevance: CompletionRelevance.widened, isOperand: isOperand))
+            extraKeywords.append(KeywordItems.item(word, relevance: CompletionRelevance.widened, isOperand: isOperand))
         }
     }
 

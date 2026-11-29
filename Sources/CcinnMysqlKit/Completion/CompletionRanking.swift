@@ -3,7 +3,8 @@ import MySQLKit
 
 /// Ordering of completion candidates against the typed prefix.
 enum CompletionRanking {
-    /// The `limit` best candidates for `prefix`, their matched letters marked: by match class, relevance, usage, kind,
+    /// The `limit` best candidates for `prefix`, their matched letters marked: what fits the position before what was only
+    /// asked for, then by match class (whatever was typed in full first, of any kind), relevance, usage, kind,
     /// then (once something is typed) shorter labels and natural order (`t2` before `t10`). While nothing is typed a
     /// segment that keeps its order (a table's columns) does, whatever was used lately. O(candidates); a back-quoted
     /// name takes only names.
@@ -28,15 +29,9 @@ enum CompletionRanking {
             if quoted, !kind.isName { continue }
             var relevance = segment.items[index].relevance + part.relevance
             if !part.boosts.isEmpty { relevance += part.boosts[index] ?? 0 }
-            if kind == .keyword, !needle.isEmpty {
-                guard match >= .laterWord else { continue }
-                // A whole keyword ranks as a prefix, so it does not hide the column that starts with it.
-                if match == .whole {
-                    match = .prefix
-                    relevance = max(relevance, pool.wholeKeywordRelevance)
-                }
-            }
-            let order = Ranked.order(match: min(match, part.bestMatch), relevance: relevance,
+            if kind == .keyword, !needle.isEmpty, match < .laterWord { continue }
+            if match == .whole, segment.matchesPart(at: index) { match = .prefix }
+            let order = Ranked.order(isExtra: part.isExtra, match: min(match, part.bestMatch), relevance: relevance,
                                      usage: showsUsage ? pool.usage.bucket(ofHash: segment.keys.hash(at: index)) : 0, kind: kind,
                                      length: needle.isEmpty ? 0 : segment.keys.range(at: index).count)
             best.insert(Ranked(order: order, part: partIndex, index: index))
@@ -45,18 +40,19 @@ enum CompletionRanking {
 
     /// Where a candidate stands: `order` first, then the labels.
     private struct Ranked {
-        /// Match class, relevance, usage, kind and length in one number, the best highest.
+        /// Whether it fits, match class, relevance, usage, kind and length in one number, the best highest.
         let order: UInt64
         let part: Int
         let index: Int
 
-        static func order(match: CompletionMatch, relevance: Int, usage: Int, kind: CompletionItem.Kind, length: Int) -> UInt64 {
+        static func order(isExtra: Bool, match: CompletionMatch, relevance: Int, usage: Int, kind: CompletionItem.Kind, length: Int) -> UInt64 {
+            let fitBits: UInt64 = isExtra ? 0 : 1 << 62
             let matchBits = UInt64(match.rawValue) << 56
             let relevanceBits = UInt64(max(0, min(relevance, 0xFFFF))) << 40
             let usageBits = UInt64(max(0, min(usage, 0x3F))) << 32
             let kindBits = UInt64(0xF - min(max(kind.rawValue, 0), 0xF)) << 24
             let lengthBits = UInt64(0xFFFFFF - min(length, 0xFFFFFF))
-            return matchBits | relevanceBits | usageBits | kindBits | lengthBits
+            return fitBits | matchBits | relevanceBits | usageBits | kindBits | lengthBits
         }
     }
 

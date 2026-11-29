@@ -14,6 +14,8 @@ struct CompletionPart: Sendable {
     var minimumPrefix = 0
     /// The best class its matches reach: names offered with a qualifier match behind the names that need none.
     var bestMatch = CompletionMatch.whole
+    /// Offered only because everything was asked for: behind all that fits the position, however well it matches.
+    var isExtra = false
     /// What stands before every label (`ads.`), which the typed letters are not matched with.
     var labelPrefix = ""
     /// Its qualifier, its letter case; `nil` where prepared items go in as they are.
@@ -56,8 +58,6 @@ struct CompletionUsageIndex: Sendable {
 final class CompletionPool: Sendable {
     let parts: [CompletionPart]
     let usage: CompletionUsageIndex
-    /// What a keyword's whole name is worth: as much as any keyword here, so it stays the first of them.
-    let wholeKeywordRelevance: Int
 
     static let empty = CompletionPool(parts: [], usage: .none)
 
@@ -70,6 +70,5 @@ final class CompletionPool: Sendable {
     init(parts: [CompletionPart], usage: CompletionUsage) {
         self.parts = parts.filter { !$0.segment.items.isEmpty }
         self.usage = usage.counts.isEmpty ? .none : CompletionUsageIndex(usage)
-        wholeKeywordRelevance = self.parts.compactMap { part in part.segment.keywordRelevance.map { $0 + part.relevance } }.max() ?? 0
     }
 }

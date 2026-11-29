@@ -151,10 +151,35 @@ struct CompletionMatchingTests {
         #expect(Self.ranked([Self.item(.table, "a")], "", usage: CompletionUsage(counts: ["a": -4])) == ["a"])
     }
 
-    @Test func aWholeKeywordDoesNotHideAColumnThatStartsWithIt() {
-        let items = [Self.item(.keyword, "IN", relevance: 10), Self.item(.keyword, "INTERVAL", relevance: 20),
-                     Self.item(.column, "installed_at", relevance: 500)]
-        #expect(Self.ranked(items, "in") == ["installed_at", "IN", "INTERVAL"], "the whole keyword is still the first keyword")
+    // Lead's decision: Return must not replace what was typed in full with a longer name.
+    @Test func whatIsTypedInFullComesFirstWhateverItIs() {
+        let items = [Self.item(.keyword, "NULL", relevance: 10), Self.item(.keyword, "NULLS LAST", relevance: 90),
+                     Self.item(.column, "nullable", relevance: 500)]
+        #expect(Self.ranked(items, "nul") == ["nullable", "NULLS LAST", "NULL"], "not typed in full: relevance decides")
+        #expect(Self.ranked(items, "null") == ["NULL", "nullable", "NULLS LAST"])
+        #expect(Self.ranked(items, "NuLl").first == "NULL", "in any letter case")
+        let tied = [Self.item(.keyword, "SELECT"), Self.item(.table, "SELECTED")]
+        #expect(Self.ranked(tied, "select") == ["SELECT", "SELECTED"], "a kind listed before keywords does not change that")
+        let same = [Self.item(.keyword, "DATE", relevance: 100), Self.item(.function, "DATE", relevance: 220), Self.item(.column, "date", relevance: 500)]
+        #expect(Self.ranked(same, "date") == ["date", "DATE", "DATE"], "among those typed in full, relevance decides")
+    }
+
+    @Test func aPartOfALabelIsNotTypedInFull() {
+        let join = CompletionCandidate(Self.item(.snippet, "customers c ON c.id = o.id", relevance: 900), matchedPart: 0..<9)
+        let segment = CompletionSegment([join, CompletionCandidate(Self.item(.table, "customers", relevance: 100))])
+        let pool = CompletionPool(parts: [CompletionPart(segment)], usage: .none)
+        #expect(CompletionRanking.rank(pool, prefix: "customer", limit: 5).map(\.kind) == [.snippet, .table])
+        #expect(CompletionRanking.rank(pool, prefix: "customers", limit: 5).map(\.kind) == [.table, .snippet])
+    }
+
+    @Test func whatIsOfferedOnlyBecauseEverythingWasAskedForComesLast() {
+        var extra = CompletionPart(CompletionSegment([CompletionCandidate(Self.item(.keyword, "STATUS", relevance: 900))]))
+        extra.isExtra = true
+        let fitting = CompletionPart(CompletionSegment([CompletionCandidate(Self.item(.column, "has_status")), CompletionCandidate(Self.item(.column, "x_status_y"))]))
+        let pool = CompletionPool(parts: [extra, fitting], usage: .none)
+        #expect(CompletionRanking.rank(pool, prefix: "status", limit: 5).map(\.label) == ["has_status", "x_status_y", "STATUS"])
+        #expect(CompletionRanking.rank(pool, prefix: "", limit: 5).last?.label == "STATUS")
+        #expect(CompletionRanking.rank(CompletionPool(parts: [extra], usage: .none), prefix: "status", limit: 5).map(\.label) == ["STATUS"])
     }
 
     @Test func keywordsMatchByTheirWordsOnly() {
@@ -185,7 +210,7 @@ struct CompletionMatchingTests {
 
     @Test func matchingLongLabelsStaysLinear() async {
         let needle = CompletionNeedle(String(repeating: "a", count: 40) + "bb")
-        let growth = await measureGrowth(size: 50, repeats: 12, make: { String(repeating: "ab_", count: $0) }, run: { label in
+        let growth = await measureGrowth(size: 200, make: { String(repeating: "ab_", count: $0) }, run: { label in
             CompletionMatcher.match(label, needle).rawValue
         })
         #expect(growth.isLinear, "\(growth)")
