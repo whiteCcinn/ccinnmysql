@@ -5,8 +5,8 @@ import MySQLKit
 /// 1. replaces the result's `replacementRange` with `insertText`, which is final: names are quoted and qualified,
 ///    keywords and functions have their letter case, nothing is added or removed by `kind`;
 /// 2. puts the caret at `caretOffset` in it (its end when `nil`);
-/// 3. with `trailingSpace`, makes sure a space follows: types one unless whitespace follows already (then the caret goes
-///    after that whitespace's first character);
+/// 3. with `trailingSpace`, makes sure a space follows: moves the caret past the space or tab that follows already, or
+///    else types one, at a line's end too;
 /// 4. with `continues`, asks the engine again at the caret as if its last character, the space or the dot, had just been
 ///    typed: after `FROM ` and `shop.` the list for the next name shows at once, after `WHERE ` as its `autoOpen` says.
 public struct CompletionItem: Sendable, Hashable, Identifiable {
@@ -42,8 +42,8 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
     /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again, after the trailing
     /// space if there is one.
     public let continues: Bool
-    /// The word that comes next needs a space (`FROM`, `AND`): the editor adds it unless one follows. Never with
-    /// `caretOffset`.
+    /// The word that comes next needs a space (`FROM`, `AND`): the editor adds it unless a space or tab follows. Never
+    /// with `caretOffset`.
     public let trailingSpace: Bool
     /// The parts of `label` (UTF-16) that the typed letters matched, to highlight; set by ranking.
     public var matchedRanges: [Range<Int>] = []

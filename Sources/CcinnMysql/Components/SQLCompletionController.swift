@@ -20,71 +20,84 @@ protocol SQLCompletionHost: AnyObject {
     func completionStatementRange(at cursor: Int) -> Range<Int>?
 }
 
-/// The completion of one editor: when the list opens, what it shows while a name is typed, and how an item is accepted.
+/// Told when the user's input into a text view is done with: the text, the selection and the scroll position are final.
 @MainActor
-final class SQLCompletionController {
+protocol SQLTextInputObserver: AnyObject {
+    func textInputDidEnd(_ input: SQLTextView.Input)
+}
+
+/// The completion of one editor: when the list opens, what it shows while a name is typed, and how an item is accepted.
+///
+/// An edit is reported by the text view's delegate, in the middle of a key event (`didEdit`); it is followed when the
+/// key is done with (`textInputDidEnd`): the caret is where it ends up then, and the scroll that brings it into view,
+/// which would close a list opened before it, has happened.
+@MainActor
+final class SQLCompletionController: SQLTextInputObserver {
+    /// Whether lists open on their own; off, only ⌃Space opens one.
+    var suggestsWhileTyping: @MainActor () -> Bool = { SQLCompletionController.suggestsWhileTyping(in: .standard) }
+    /// What the last edit inserted, as far as it was typed.
+    var lastInserted = ""
+
     private weak var host: (any SQLCompletionHost)?
     private var task: Task<Void, Never>?
-    private let listModel = CompletionListModel()
+    private var list = CompletionList()
     private var panel: CompletionPanel?
+    private var placement = CompletionPlacement()
+    private let dismissal = CompletionDismissal()
     /// The list for the name being typed, narrowed to the current text; kept while the panel is hidden (no match,
     /// nothing typed yet) so the next key can bring it back without asking the engine.
     private var activeCompletion: ActiveCompletion?
     /// The request in flight; its answers apply while no edit touched the text before its name.
     private var pendingCompletion: PendingCompletion?
+    /// The name whose list the user closed with Escape.
+    private var dismissedName: DismissedName?
     private var requestCounter: UInt64 = 0
     /// Where the cursor was at the last completion event; a selection change elsewhere ends the completion.
     private var completionCursor: Int?
-    /// What the last edit inserted, as far as it was typed.
-    var lastInserted = ""
+    /// The text changed in the input being handled, and that is not followed yet.
+    private var hasUnfollowedEdit = false
+    /// The opener the editor inserted with its closer in the input being handled.
+    private var insertedPair: String?
+    private var isAccepting = false
 
     init(host: any SQLCompletionHost) {
         self.host = host
-        listModel.onAccept = { [weak self] item in self?.accept(item) }
+        attach()
+        DispatchQueue.main.async { [weak self] in self?.preparePanel() }
+    }
+
+    deinit {
+        // The editor went away without closing its list.
+        let panel = panel
+        let dismissal = dismissal
+        Task { @MainActor in
+            dismissal.stop()
+            panel?.dismiss()
+        }
     }
 
     private var textView: SQLTextView? { host?.completionTextView }
 
-    /// Handles a key command while the list is open; `false` leaves it to the editor.
-    func handleCommand(_ selector: Selector) -> Bool {
-        guard panel?.isVisible == true else { return false }
-        switch selector {
-        case #selector(NSResponder.moveDown(_:)):
-            listModel.move(1)
-            return true
-        case #selector(NSResponder.moveUp(_:)):
-            listModel.move(-1)
-            return true
-        case #selector(NSResponder.pageDown(_:)), #selector(NSResponder.scrollPageDown(_:)):
-            listModel.move(8)
-            return true
-        case #selector(NSResponder.pageUp(_:)), #selector(NSResponder.scrollPageUp(_:)):
-            listModel.move(-8)
-            return true
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
-            if let item = listModel.selectedItem { accept(item) }
-            return true
-        case #selector(NSResponder.cancelOperation(_:)):
-            hide()
-            return true
-        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)):
-            hide()
-            return false
-        default:
-            return false
-        }
+    private func attach() {
+        if let textView, textView.inputObserver !== self { textView.inputObserver = self }
     }
 
-    /// The selection moved without an edit: any move away from the name ends its completion.
-    func selectionDidChange(to range: NSRange) {
-        if let cursor = completionCursor, range != NSRange(location: cursor, length: 0) { hide() }
+    private var isListOpen: Bool { panel?.isVisible == true }
+
+    /// The items the popup lists; `nil` while it is hidden.
+    var visibleItems: [CompletionItem]? { isListOpen ? list.items : nil }
+
+    /// As set (Settings ▸ General ▸ SQL completion); on until turned off.
+    static func suggestsWhileTyping(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: "completionWhileTyping") as? Bool ?? true
     }
+
+    // MARK: State
 
     /// The engine's answer for the name being typed, narrowed to the current text.
     private struct ActiveCompletion {
         var result: CompletionResult
-        /// Opened by ⌃Space or after a dot: listed before anything is typed.
-        var opensWithoutPrefix: Bool
+        let opening: Opening
     }
 
     /// A request in flight. Its answers describe the text it was made for; they still apply to the current text
@@ -93,96 +106,244 @@ final class SQLCompletionController {
         let id: UInt64
         /// Where the name at the request's cursor starts (letters, digits and a back-quote before the cursor).
         let nameStart: Int
-        let opensWithoutPrefix: Bool
+        let opening: Opening
+        /// The list that is open meanwhile is the same one, to be searched wider.
+        let replacesOpenList: Bool
         /// Where the earliest edit since the request starts; `Int.max` while there is none.
         var earliestEdit = Int.max
+
+        /// Whether its answer will be for the name the cursor is in.
+        func answers(cursor: Int) -> Bool { earliestEdit >= nameStart && cursor >= nameStart }
     }
 
-    /// What was typed, as far as completion cares.
-    private enum TypedInput {
-        case nameCharacter, backQuote, dot, space, deletion, other
+    /// Why a list opens.
+    private struct Opening {
+        let invocation: Int
+        /// Listed before anything is typed, the first item selected, whatever the answer's `autoOpen`.
+        let opensWithoutPrefix: Bool
 
-        init(_ typed: String) {
-            switch typed {
-            case "": self = .deletion
-            case "`", "``": self = .backQuote
-            case ".": self = .dot
-            case " ": self = .space
-            default:
-                let isName = typed.count == 1 && typed.unicodeScalars.allSatisfy {
-                    CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "$"
-                }
-                self = isName ? .nameCharacter : .other
-            }
+        /// A name is typed, or a position reached (a space, a comma, a parenthesis).
+        static let typing = Opening(invocation: 0, opensWithoutPrefix: false)
+        /// A back-quote: only a name can follow.
+        static let quotedName = Opening(invocation: 0, opensWithoutPrefix: true)
+        static func asked(_ invocation: Int) -> Opening { Opening(invocation: invocation, opensWithoutPrefix: true) }
+    }
+
+    private struct DismissedName {
+        private(set) var start: Int
+
+        /// The name from `start` to `cursor`; `nil` where none is typed yet.
+        init?(start: Int, cursor: Int, in text: NSString) {
+            guard start >= 0, start < cursor, cursor <= text.length else { return nil }
+            self.start = start
+        }
+
+        /// Whether `cursor` still is in the name.
+        func contains(_ cursor: Int, in text: NSString) -> Bool {
+            guard start < cursor, cursor <= text.length else { return false }
+            return CompletionResult.nameStart(in: text, before: cursor) == start
+                || SQLCompletionController.isInQuotedName(startingAt: start, cursor, in: text)
+        }
+
+        /// Follows `edit`; `false` when it touched the start of the name: what stands there now is another one.
+        mutating func follow(_ edit: SQLTextEdit) -> Bool {
+            if edit.range.lowerBound > start { return true }
+            guard edit.range.upperBound <= start else { return false }
+            start += edit.replacementLength - edit.range.count
+            return true
         }
     }
 
-    /// The editor inserted `opener` and its closer and put the caret between them: a back-quote opens a quoted name.
-    func didInsertPair(_ opener: String) {
-        guard opener == "`", host?.completionProvider != nil, let textView, host?.acceptsCompletion == true, !textView.hasMarkedText(),
-              textView.selectedRange().length == 0 else { return }
-        requestCompletion(opensWithoutPrefix: false)
+    /// What an input means to the completion.
+    private enum TypedInput {
+        /// Letters and digits, typed or committed by an input method.
+        case name
+        case backQuote, dot
+        /// A space, a comma, a parenthesis: names may be offered before anything is typed.
+        case position
+        case deletion, other
+
+        init(_ input: SQLTextView.Input, inserted: String) {
+            switch (input, inserted) {
+            case (.command, _): self = .other
+            case (.deletion, ""), (.typing, ""): self = .deletion
+            case (.deletion, _): self = .other
+            case (.typing, "`"): self = .backQuote
+            case (.typing, "."): self = .dot
+            case (.typing, " "), (.typing, ","), (.typing, "("): self = .position
+            case (.typing, _): self = inserted.unicodeScalars.allSatisfy(Self.isNameCharacter) ? .name : .other
+            }
+        }
+
+        /// Continues the name at the cursor, whatever that is.
+        var belongsToNames: Bool {
+            switch self {
+            case .name, .deletion: true
+            case .backQuote, .dot, .position, .other: false
+            }
+        }
+
+        private static func isNameCharacter(_ scalar: Unicode.Scalar) -> Bool {
+            CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "$"
+        }
     }
 
-    func openExplicitly() {
-        hide()
-        guard let textView, host?.acceptsCompletion == true, textView.selectedRange().length == 0, !textView.hasMarkedText() else { return }
-        requestCompletion(opensWithoutPrefix: true)
+    // MARK: Keys
+
+    /// Handles a key command while the list is open; `false` leaves it to the editor.
+    func handleCommand(_ selector: Selector) -> Bool {
+        guard isListOpen else {
+            // Escape also calls off a list on its way.
+            if selector == #selector(NSResponder.cancelOperation(_:)), pendingCompletion != nil { dismiss() }
+            return false
+        }
+        switch selector {
+        case #selector(NSResponder.moveDown(_:)):
+            moveSelection(by: 1, wrapping: true)
+        case #selector(NSResponder.moveUp(_:)):
+            moveSelection(by: -1, wrapping: true)
+        case #selector(NSResponder.pageDown(_:)), #selector(NSResponder.scrollPageDown(_:)):
+            moveSelection(by: CompletionPanel.visibleRows - 1, wrapping: false)
+        case #selector(NSResponder.pageUp(_:)), #selector(NSResponder.scrollPageUp(_:)):
+            moveSelection(by: 1 - CompletionPanel.visibleRows, wrapping: false)
+        case #selector(NSResponder.insertNewline(_:)):
+            // Nothing selected, or the name already is what the item would write: the key breaks the line.
+            if let item = list.selectedItem, accept(item) { return true }
+            hide()
+            return false
+        case #selector(NSResponder.insertTab(_:)):
+            if let item = list.selectedItem ?? list.items.first, accept(item) { return true }
+            hide()
+        case #selector(NSResponder.cancelOperation(_:)):
+            dismiss()
+        default:
+            if Self.leavesTheName(selector) { hide() }
+            return false
+        }
+        return true
     }
 
-    /// The items the popup lists; `nil` while it is hidden.
-    var visibleItems: [CompletionItem]? { panel?.isVisible == true ? listModel.items : nil }
+    /// Everything but deletions, which are followed, moves the caret or inserts something that is no name.
+    private static func leavesTheName(_ selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.complete(_:)) { return false }
+        let name = NSStringFromSelector(selector)
+        return name != "noop:" && !SQLTextView.isDeletion(selector)
+    }
 
-    /// Follows an edit: the open list narrows at once while the same name is typed or deleted; a name starting, a
-    /// dot or a space asks the engine. Return and Tab never open a list: Return is pressed twice for a blank line,
-    /// and the second press would take the list's first item.
+    private func moveSelection(by delta: Int, wrapping: Bool) {
+        list.moveSelection(by: delta, wrapping: wrapping)
+        panel?.select(list.selectedIndex)
+    }
+
+    // MARK: Following the editor
+
+    /// The selection moved without an edit: any move away from the name ends its completion.
+    func selectionDidChange(to range: NSRange) {
+        guard let textView, textView.input == nil else { return } // looked at when the input is done with
+        endCompletionOutsideItsName(range, in: textView)
+    }
+
+    private func endCompletionOutsideItsName(_ selection: NSRange, in textView: SQLTextView) {
+        if let cursor = completionCursor, selection != NSRange(location: cursor, length: 0) { hide() }
+        if let dismissedName, let storage = textView.textStorage,
+           selection.length > 0 || !dismissedName.contains(selection.location, in: storage.mutableString) {
+            self.dismissedName = nil
+        }
+    }
+
+    /// The editor inserted `opener` and its closer and put the caret between them.
+    func didInsertPair(_ opener: String) { insertedPair = opener }
+
+    /// The text changed. Keys are followed once they are done with; any other change (undo, a paste, find and replace,
+    /// a formatter) ends the completion.
     func didEdit(_ edits: [SQLTextEdit]) {
+        guard !isAccepting else { return }
+        attach()
         let earliest = edits.map(\.range.lowerBound).min() ?? Int.max
         if var pending = pendingCompletion {
             pending.earliestEdit = min(pending.earliestEdit, earliest)
             pendingCompletion = pending
         }
         if let active = activeCompletion, earliest < active.result.replacementRange.lowerBound {
-            hide() // the text before the name changed: the list describes other text
+            activeCompletion = nil // the text before the name changed: the list describes other text
         }
-        guard host?.completionProvider != nil, let textView, host?.acceptsCompletion == true, !textView.hasMarkedText() else {
-            return hide()
+        for edit in edits where dismissedName?.follow(edit) == false { dismissedName = nil }
+        guard textView?.input != nil else { return hide() }
+        hasUnfollowedEdit = true
+    }
+
+    func textInputDidEnd(_ input: SQLTextView.Input) {
+        let pair = insertedPair
+        let edited = hasUnfollowedEdit
+        insertedPair = nil
+        hasUnfollowedEdit = false
+        guard let textView else { return hide() }
+        if let pair {
+            follow(TypedInput(.typing, inserted: pair))
+        } else if edited {
+            follow(TypedInput(input, inserted: lastInserted))
+        } else {
+            endCompletionOutsideItsName(textView.selectedRange(), in: textView)
         }
+    }
+
+    /// Follows an input: the open list narrows at once while the same name is typed or deleted; a name starting, a
+    /// dot, a space, a comma or an opening parenthesis asks the engine. Return and Tab never open a list: Return is
+    /// pressed twice for a blank line, and the second press would take the list's first item.
+    private func follow(_ typed: TypedInput) {
+        guard let host, host.completionProvider != nil, host.acceptsCompletion, let textView, let storage = textView.textStorage,
+              !textView.hasMarkedText() else { return hide() }
         let selection = textView.selectedRange()
         guard selection.length == 0 else { return hide() }
-        completionCursor = selection.location
-        // The editor's own back-quote pair: the caret moves between the quotes after this edit (`didInsertPair`).
-        if textView.isInsertingPair { return hide() }
-        switch TypedInput(lastInserted) {
-        case .nameCharacter:
-            if activeCompletion != nil {
-                if narrowActiveCompletion() { return }
-            } else if let pending = pendingCompletion, pending.earliestEdit >= pending.nameStart,
-                      selection.location >= pending.nameStart {
-                return // the request in flight answers for this name; its answer is narrowed to this text
-            }
-            hide()
-            requestCompletion(opensWithoutPrefix: false)
+        let text = storage.mutableString
+        if let dismissedName {
+            if dismissedName.contains(selection.location, in: text) { return hide() }
+            self.dismissedName = nil
+        }
+        if typed.belongsToNames || isCompletingQuotedName(at: selection.location, in: text) {
+            if narrowActiveCompletion() || awaitsAnswer(at: selection.location) { return }
+        }
+        switch typed {
+        case .name:
+            ask(.typing)
         case .deletion:
-            if activeCompletion != nil {
-                if !narrowActiveCompletion() { hide() }
-            } else if let pending = pendingCompletion, pending.earliestEdit >= pending.nameStart,
-                      selection.location >= pending.nameStart {
-                return // still the name the request in flight answers for
-            } else {
-                hide()
-            }
-        case .backQuote, .space:
-            // A space ends the name being completed: its list must not stay up, or be accepted, while the next
-            // position is computed. Where a name must follow (`FROM `, `` FROM ` ``), the new list opens.
             hide()
-            requestCompletion(opensWithoutPrefix: false)
+        case .backQuote:
+            ask(.quotedName)
         case .dot:
-            hide()
-            requestCompletion(opensWithoutPrefix: true)
+            ask(.asked(1))
+        case .position:
+            // A space ends the name being completed: its list must not stay up, or be accepted, while the next
+            // position is computed. Right before a name, a list would replace that name.
+            if startsName(at: selection.location, in: text) { hide() } else { ask(.typing) }
         case .other:
             hide()
         }
+    }
+
+    /// Between quotes everything belongs to the name, spaces too.
+    private func isCompletingQuotedName(at cursor: Int, in text: NSString) -> Bool {
+        guard let start = activeCompletion?.result.replacementRange.lowerBound ?? pendingCompletion?.nameStart else { return false }
+        return Self.isInQuotedName(startingAt: start, cursor, in: text)
+    }
+
+    /// A name the engine, or `CompletionResult.nameStart`, found at `start`: a quote there opens it (under ANSI_QUOTES `"` too).
+    private nonisolated static func isInQuotedName(startingAt start: Int, _ cursor: Int, in text: NSString) -> Bool {
+        guard start >= 0, start < cursor, cursor <= text.length else { return false }
+        let quote = text.character(at: start)
+        guard quote == 0x60 || quote == 0x22 else { return false }
+        return !((start + 1)..<cursor).contains { [quote, 0x0A, 0x0D].contains(text.character(at: $0)) }
+    }
+
+    private func startsName(at index: Int, in text: NSString) -> Bool {
+        index < text.length && CompletionResult.nameStart(in: text, before: index + 1) <= index
+    }
+
+    /// Whether the request in flight answers for the name at `cursor`: its answer is narrowed to the text then.
+    private func awaitsAnswer(at cursor: Int) -> Bool {
+        guard activeCompletion == nil, let pendingCompletion, pendingCompletion.answers(cursor: cursor) else { return false }
+        completionCursor = cursor
+        return true
     }
 
     /// Narrows the active list to the text at the cursor; `false` (and nothing changed) when the cursor left its name.
@@ -196,104 +357,205 @@ final class SQLCompletionController {
         return true
     }
 
-    private func requestCompletion(opensWithoutPrefix: Bool) {
-        guard let provider = host?.completionProvider, let textView, let storage = textView.textStorage else { return }
+    // MARK: Asking
+
+    /// ⌃Space. Pressed again for the same name, it searches wider.
+    func openExplicitly() {
+        attach()
+        dismissedName = nil
+        guard let host, host.acceptsCompletion, let textView, textView.selectedRange().length == 0, !textView.hasMarkedText() else {
+            return hide()
+        }
+        let earlier = activeCompletion?.opening.invocation ?? pendingCompletion?.opening.invocation ?? 0
+        request(.asked(earlier > 0 ? 2 : 1), keepingList: activeCompletion != nil)
+    }
+
+    /// Asks on the completion's own account, if lists may open on their own.
+    private func ask(_ opening: Opening) {
+        if suggestsWhileTyping() { request(opening) } else { hide() }
+    }
+
+    /// `keepingList`: the open list stays until the answer, which is for the same name, replaces it. Otherwise it belongs
+    /// to another name and goes: when the answer comes before the provider returns, its content is replaced in place.
+    private func request(_ opening: Opening, keepingList: Bool = false) {
+        guard let provider = host?.completionProvider, let textView, let storage = textView.textStorage else { return hide() }
         task?.cancel()
+        task = nil
+        if !keepingList { forgetName() }
         let source = storage.mutableString
         let cursor = textView.selectedRange().location
         // The engine needs only the statement at the cursor: a request costs the statement, not the script.
         let statement = host?.completionStatementRange(at: cursor) ?? 0..<source.length
-        let start = min(statement.lowerBound, cursor)
+        let start = max(0, min(statement.lowerBound, cursor))
         let end = max(statement.upperBound, cursor)
-        guard end <= source.length else { return }
-        let text = source.substring(with: NSRange(location: start, length: end - start))
+        guard end <= source.length else { return hide() }
         requestCounter &+= 1
         let id = requestCounter
         pendingCompletion = PendingCompletion(id: id, nameStart: CompletionResult.nameStart(in: source, before: cursor),
-                                              opensWithoutPrefix: opensWithoutPrefix)
+                                              opening: opening, replacesOpenList: keepingList)
         completionCursor = cursor
-        task = provider(CompletionRequest(text: text, cursor: cursor - start, invocation: opensWithoutPrefix ? 1 : 0)) { [weak self] result in
+        watchForDismissal(textView)
+        let text = source.substring(with: NSRange(location: start, length: end - start))
+        let request = CompletionRequest(text: text, cursor: cursor - start, invocation: opening.invocation)
+        let rest = provider(request) { [weak self] result in
             self?.apply(result.shifted(by: start), request: id)
         }
+        guard pendingCompletion?.id == id else {
+            rest?.cancel() // answered meanwhile, and that ended the completion
+            return
+        }
+        task = rest
+        if activeCompletion == nil { hidePanel() }
+    }
+
+    private func watchForDismissal(_ textView: SQLTextView) {
+        dismissal.start(for: textView, belongsToList: { [weak self] event in
+            guard let panel = self?.panel else { return false }
+            return event.window === panel
+        }, onDismiss: { [weak self] in
+            guard let self, !self.isAccepting else { return }
+            self.hide()
+        })
     }
 
     /// An answer for request `id`, narrowed to the text typed since; dropped if the text before its name changed.
     private func apply(_ result: CompletionResult, request id: UInt64) {
-        guard let pending = pendingCompletion, pending.id == id, let textView, let storage = textView.textStorage,
-              !textView.hasMarkedText() else { return }
-        guard pending.earliestEdit >= result.replacementRange.lowerBound else { return hide() }
+        guard let pending = pendingCompletion, pending.id == id else { return }
+        guard let host, host.acceptsCompletion, !host.hasPendingEdits, pending.earliestEdit >= result.replacementRange.lowerBound,
+              let textView, let storage = textView.textStorage, !textView.hasMarkedText() else { return hide() }
         let selection = textView.selectedRange()
         guard selection.length == 0, let narrowed = result.narrowed(in: storage.mutableString, cursor: selection.location) else {
             return hide()
         }
-        activeCompletion = ActiveCompletion(result: narrowed, opensWithoutPrefix: pending.opensWithoutPrefix)
+        activeCompletion = ActiveCompletion(result: narrowed, opening: pending.opening)
         completionCursor = selection.location
-        present()
+        present(keepingSelection: pending.replacesOpenList)
     }
+
+    // MARK: Showing
 
     /// Shows the active list, or hides the panel (keeping the list) when there is nothing worth showing.
-    private func present() {
-        guard let active = activeCompletion else { return hidePanel() }
-        let result = active.result
-        let exactOnly = result.items.count == 1 && result.items[0].label.caseInsensitiveCompare(result.prefix) == .orderedSame
-        let opensWithoutPrefix = active.opensWithoutPrefix || result.expectsObjectName
-        if result.items.isEmpty || exactOnly || (result.prefix.isEmpty && !opensWithoutPrefix) {
-            hidePanel()
-        } else {
-            showPanel(result)
+    private func present(keepingSelection: Bool = false) {
+        guard let active = activeCompletion, let textView, !active.result.items.isEmpty, !isTypedInFull(active.result, in: textView),
+              let selection = initialSelection(of: active) else { return hidePanel() }
+        list.update(items: active.result.items, prefix: active.result.prefix, selecting: selection, keepingSelection: keepingSelection)
+        showPanel(at: active.result.replacementRange.lowerBound, of: textView)
+    }
+
+    /// `nil`: the list does not open.
+    private func initialSelection(of active: ActiveCompletion) -> CompletionList.InitialSelection? {
+        if !active.result.prefix.isEmpty || active.opening.opensWithoutPrefix { return .first }
+        switch active.result.autoOpen {
+        case .immediately: return .first
+        case .softly: return CompletionList.InitialSelection.none
+        case .whenTyping: return nil
         }
     }
 
-    private func showPanel(_ result: CompletionResult) {
-        guard let textView, let window = textView.window else { return }
-        listModel.update(items: result.items, prefix: result.prefix)
-        let panel = panel ?? CompletionPanel(model: listModel)
-        self.panel = panel
-        let anchor = textView.firstRect(forCharacterRange: NSRange(location: result.replacementRange.lowerBound, length: 0), actualRange: nil)
-        let size = listModel.preferredSize
-        var origin = NSPoint(x: anchor.minX - 28, y: anchor.minY - size.height - 3)
-        if let screen = window.screen?.visibleFrame {
-            if origin.y < screen.minY { origin.y = anchor.maxY + 3 }
-            origin.x = min(max(screen.minX, origin.x), screen.maxX - size.width)
+    /// The only item is the name as it stands: there is nothing left to complete.
+    private func isTypedInFull(_ result: CompletionResult, in textView: SQLTextView) -> Bool {
+        guard result.items.count == 1, let only = result.items.first,
+              only.label.caseInsensitiveCompare(result.prefix) == .orderedSame,
+              let storage = textView.textStorage, result.replacementRange.upperBound <= storage.length else { return false }
+        let name = storage.mutableString.substring(with: NSRange(result.replacementRange))
+        return only.insertText.caseInsensitiveCompare(name) == .orderedSame
+    }
+
+    private func showPanel(at location: Int, of textView: SQLTextView) {
+        let anchor = textView.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+        guard let window = textView.window, let screen = Self.screen(showing: anchor, of: window) else { return hidePanel() }
+        let panel = panel ?? makePanel()
+        panel.show(list, startingOver: !placement.isChosen)
+        guard let frame = placement.frame(for: panel.fittingContentSize, at: anchor, in: screen.visibleFrame) else { return hidePanel() }
+        panel.open(over: textView, frame: frame)
+        watchForDismissal(textView)
+    }
+
+    /// The screen the caret is on: a window may span two.
+    private static func screen(showing anchor: NSRect, of window: NSWindow) -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(anchor.origin) } ?? window.screen ?? NSScreen.main
+    }
+
+    private func makePanel() -> CompletionPanel {
+        let panel = CompletionPanel()
+        panel.onSelect = { [weak self] row in
+            guard let self else { return }
+            list.select(row)
+            self.panel?.select(list.selectedIndex)
         }
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
-        if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
-        panel.orderFront(nil)
+        panel.onAccept = { [weak self] row in
+            // Pressed on this very item: another answer may have moved it meanwhile.
+            guard let self, isListOpen, row == list.selectedIndex, let item = list.selectedItem else { return }
+            if !accept(item) { hide() }
+        }
+        self.panel = panel
+        return panel
+    }
+
+    /// Builds the panel ahead of the first list, whose key would pay for it.
+    private func preparePanel() {
+        if panel == nil, host?.completionProvider != nil { makePanel().prepare() }
     }
 
     private func hidePanel() {
-        guard let panel, panel.isVisible else { return }
-        panel.parent?.removeChildWindow(panel)
-        panel.orderOut(nil)
+        guard let panel, panel.isVisible || panel.parent != nil else { return }
+        panel.dismiss()
+        list.reset()
+    }
+
+    // MARK: Ending
+
+    /// Forgets the name being completed; what the panel shows is the caller's business.
+    private func forgetName() {
+        pendingCompletion = nil
+        activeCompletion = nil
+        completionCursor = nil
+        list.reset()
+        placement = CompletionPlacement()
     }
 
     /// Ends the completion: no list, no request.
     func hide() {
         task?.cancel()
         task = nil
-        pendingCompletion = nil
-        activeCompletion = nil
-        completionCursor = nil
-        listModel.reset()
+        forgetName()
         hidePanel()
+        dismissal.stop()
     }
 
-    /// Replaces the whole name at the cursor with `item`, from the list for exactly the current text.
-    private func accept(_ item: CompletionItem) {
-        guard let textView, let active = activeCompletion, host?.hasPendingEdits == false,
-              textView.selectedRange() == NSRange(location: completionCursor ?? -1, length: 0) else { return }
-        let replacement = active.result.replacementRange
-        let range = NSRange(location: replacement.lowerBound, length: replacement.count)
-        hide()
-        guard NSMaxRange(range) <= (textView.string as NSString).length else { return }
-        if item.kind == .function {
-            let name = item.insertText.hasSuffix("(") ? String(item.insertText.dropLast()) : item.insertText
-            textView.insertText(name + "()", replacementRange: range)
-            let caret = textView.selectedRange().location
-            textView.setSelectedRange(NSRange(location: max(0, caret - 1), length: 0))
-        } else {
-            textView.insertText(item.insertText, replacementRange: range)
+    /// The user does not want a list for this name.
+    private func dismiss() {
+        let start = activeCompletion?.result.replacementRange.lowerBound ?? pendingCompletion?.nameStart
+        if let start, let textView, let storage = textView.textStorage {
+            dismissedName = DismissedName(start: start, cursor: textView.selectedRange().location, in: storage.mutableString)
         }
+        hide()
+    }
+
+    // MARK: Accepting
+
+    /// Replaces the whole name at the cursor with `item`, from the list for exactly the current text. `false` when that
+    /// would change nothing, or cannot be done; the list is still open then.
+    private func accept(_ item: CompletionItem) -> Bool {
+        guard let textView, let storage = textView.textStorage, let active = activeCompletion, let host, host.acceptsCompletion,
+              !host.hasPendingEdits, !textView.hasMarkedText(), let cursor = completionCursor,
+              textView.selectedRange() == NSRange(location: cursor, length: 0),
+              let edit = CompletionEdit(accepting: item, replacing: active.result.replacementRange, in: storage.mutableString),
+              edit.changes(storage.mutableString, caret: cursor) else { return false }
+        task?.cancel()
+        task = nil
+        forgetName()
+        isAccepting = true
+        let changed = textView.insertCompletion(edit)
+        isAccepting = false
         lastInserted = ""
+        guard changed, item.continues else {
+            hide()
+            return changed
+        }
+        let caret = textView.selectedRange().location
+        let followsDot = caret > 0 && caret <= storage.length && storage.mutableString.character(at: caret - 1) == 0x2E
+        ask(followsDot ? .asked(1) : .typing)
+        return true
     }
 }
