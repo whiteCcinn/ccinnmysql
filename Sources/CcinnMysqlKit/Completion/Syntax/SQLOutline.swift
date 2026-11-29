@@ -97,6 +97,8 @@ struct SQLOutline: Sendable, Equatable {
         var insertColumns: [String]?
         /// `WINDOW w AS (…)` names.
         var windows: [String] = []
+        /// `CREATE TABLE t (a INT, …)`: the columns defined, for the names its own keys and checks may use.
+        var definedColumns: [String] = []
     }
 
     /// Document order, every block after the blocks that enclose it. Never empty.

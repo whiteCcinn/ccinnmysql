@@ -21,6 +21,8 @@ struct CompletionPosition: Sendable, Equatable {
         var call: String?
         /// Columns the list already names (GROUP BY, ORDER BY, the SELECT list), as written.
         var listed: [[String]] = []
+        /// The key sorts the rows of a UNION, so only the names of `block`'s outputs can be used, not its sources' columns.
+        var ordersSetOperation = false
     }
 
     enum TableRole: Sendable, Equatable {
@@ -92,6 +94,8 @@ struct CompletionPosition: Sendable, Equatable {
     var slot: Slot
     /// The keywords (or phrases: `GROUP BY`) the grammar allows here, the likeliest first, upper-cased.
     var keywords: [String]
+    /// A name that does not exist yet goes here (`RENAME TABLE a TO |`): what `slot` lists can only qualify it.
+    var isNewName = false
 
     static let nothing = CompletionPosition(block: 0, slot: .nothing, keywords: [])
 

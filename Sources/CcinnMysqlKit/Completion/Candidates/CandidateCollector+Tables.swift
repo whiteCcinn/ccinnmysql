@@ -1,0 +1,242 @@
+import Foundation
+import MySQLKit
+
+/// Tables, databases and procedures.
+extension CandidateCollector {
+    // MARK: Tables
+
+    mutating func addTables(_ role: CompletionPosition.TableRole) {
+        autoOpen = .immediately
+        let writer = TableWriter(context: context, taken: addsAliases(role) ? takenNames : nil)
+        let finish: @Sendable (CompletionItem, String) -> CompletionItem = { item, _ in writer.written(item) }
+        if role == .from || role == .join { addCommonTables(writer) }
+        var boosts = TableBoosts()
+        switch role {
+        case .from: boosts = boostsForSelectedColumns()
+        case .join: boosts = addJoins()
+        case .target, .view: break
+        }
+        if let index = schema.currentIndex {
+            if role != .view {
+                add(index.tables, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.tables), finish: finish)
+            }
+            add(index.views, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.views), finish: finish)
+        } else if let current = schema.currentDatabase {
+            scope.needsDatabase(current)
+        }
+        addDatabases(qualifying: true)
+        addQualifiedTables(role, relevance: CompletionRelevance.qualifiedTable, writer)
+        // Once a few letters say so: they are rarer than tables.
+        if role == .from || role == .join { add(FunctionItems.tables, relevance: CompletionRelevance.function, minimumPrefix: 2, finish: functionFinish) }
+    }
+
+    private mutating func addCommonTables(_ writer: TableWriter) {
+        for table in scope.visibleCommonTables(in: context.position.block) {
+            let item = CompletionItem(kind: .table, label: table.name, insertText: context.written(table.name), detail: "CTE",
+                                      relevance: CompletionRelevance.commonTable)
+            add(writer.written(item))
+        }
+    }
+
+    /// The tables of the other loaded databases, with their databases.
+    mutating func addQualifiedTables(_ role: CompletionPosition.TableRole, relevance: Int, _ writer: TableWriter) {
+        let current = schema.currentDatabase?.lowercased()
+        let minimumPrefix = context.isWidened || current == nil ? 0 : 3
+        for (key, index) in schema.indexes.sorted(by: { $0.key < $1.key }) where key != current {
+            let isSystem = SchemaInfo.systemSchemas.contains(key)
+            for segment in role == .view ? [index.views] : [index.tables, index.views] {
+                var part = CompletionPart(segment, relevance: isSystem ? relevance - 1 : relevance)
+                part.minimumPrefix = minimumPrefix
+                part.bestMatch = .laterWord
+                part.labelPrefix = index.database + "."
+                part.finish = { item, _ in writer.written(item, in: index.database) }
+                parts.append(part)
+            }
+        }
+    }
+
+    // MARK: Aliases
+
+    /// How a listed table goes in: quoted, qualified, with an alias if tables get one here.
+    struct TableWriter: Sendable {
+        let context: CompletionContext
+        /// The names an alias must not repeat; `nil` where tables get none.
+        let taken: Set<String>?
+
+        func written(_ item: CompletionItem, in database: String? = nil) -> CompletionItem {
+            guard database != nil || taken != nil || context.isQuoted else { return item }
+            var text = context.qualified([database, item.label].compactMap { $0 })
+            if let taken { text += " " + TableAliases.alias(for: item.label, taken: taken) }
+            return item.with(label: database.map { $0 + "." + item.label }, insertText: text)
+        }
+    }
+
+    private func addsAliases(_ role: CompletionPosition.TableRole) -> Bool {
+        context.options.addsTableAliases && (role == .from || role == .join) && acceptsAlias
+    }
+
+    /// Nothing after the name is its alias or condition already.
+    private var acceptsAlias: Bool {
+        if sourceAtCursor?.alias != nil { return false }
+        guard let next = context.nextToken else { return true }
+        switch next.kind {
+        case .identifier, .quotedIdentifier, .string:
+            return false
+        case .keyword:
+            // A word that may be a name is taken for an alias.
+            let word = context.lexer.text(of: next).uppercased()
+            return SQLKeywords.reserved.contains(word) && !["AS", "ON", "USING"].contains(word)
+        case .punctuation:
+            return !context.isPunctuation(next, 0x2E) && !context.isPunctuation(next, 0x28)
+        case .number, .comment, .executableComment, .operator, .variable:
+            return true
+        }
+    }
+
+    /// The source whose name is being completed.
+    private var sourceAtCursor: SQLOutline.Source? {
+        context.block?.sources.first { $0.range.lowerBound <= context.cursor && context.cursor < $0.range.upperBound }
+    }
+
+    /// The names a new source must not repeat, lower-cased.
+    private var takenNames: Set<String> {
+        var names = Set<String>()
+        let atCursor = sourceAtCursor
+        for visible in scope.visibleOutlineSources(of: context.position.block) where visible.source != atCursor {
+            if let qualifier = visible.source.qualifier { names.insert(qualifier.lowercased()) }
+        }
+        for table in scope.visibleCommonTables(in: context.position.block) { names.insert(table.name.lowercased()) }
+        return names
+    }
+
+    /// `FROM orders |`: the alias people write, so the letters typed for it are not taken for a keyword.
+    mutating func addAlias(for path: [String]) {
+        guard let table = path.last else { return }
+        let alias = TableAliases.alias(for: table, taken: takenNames)
+        add(CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "alias of \(table)",
+                           relevance: CompletionRelevance.unlikely))
+    }
+
+    // MARK: What fits the statement
+
+    /// Relevance added to tables of the current database, by lower-cased name.
+    struct TableBoosts {
+        private(set) var byName: [String: Int] = [:]
+
+        mutating func raise(_ table: String, to relevance: Int) {
+            let name = table.lowercased()
+            byName[name] = max(byName[name] ?? 0, relevance - CompletionRelevance.table)
+        }
+
+        func positions(in segment: CompletionSegment) -> [Int: Int] {
+            var result: [Int: Int] = [:]
+            for (name, boost) in byName {
+                if let index = segment.index(ofLowercased: name) { result[index] = boost }
+            }
+            return result
+        }
+    }
+
+    /// `SELECT city, total FROM |`: the tables that have those columns first.
+    private func boostsForSelectedColumns() -> TableBoosts {
+        var boosts = TableBoosts()
+        var names = Set<String>()
+        for output in context.block?.outputs ?? [] {
+            if case let .column(path) = output.value, let name = path.last, names.count < 32 { names.insert(name.lowercased()) }
+        }
+        guard !names.isEmpty, let index = schema.currentIndex else { return boosts }
+        for entry in index.columnDirectory(schema.columnsByTable).entries {
+            let held = names.reduce(0) { $0 + (entry.columns.contains(lowercased: $1) ? 1 : 0) }
+            if held > 0 { boosts.raise(entry.table, to: CompletionRelevance.table + 100 * held / names.count) }
+        }
+        return boosts
+    }
+
+    // MARK: Joins
+
+    private static let maxJoins = 60
+
+    /// The joins the schema suggests with the sources so far; the tables that take part, to list them first.
+    private mutating func addJoins() -> TableBoosts {
+        var boosts = TableBoosts()
+        let finder = JoinConditions(schema: schema)
+        let accepts = acceptsAlias
+        let taken = takenNames
+        let atCursor = sourceAtCursor
+        let sources = (context.block?.sources ?? []).filter { $0 != atCursor && $0.range.upperBound <= context.cursor }
+        let usesAliases = context.options.addsTableAliases || sources.contains { $0.alias != nil }
+        let present = Set(sources.compactMap { scope.baseTable(of: $0, in: context.position.block) })
+        // The nearest source first: joins usually continue from it.
+        for source in sources.reversed() {
+            guard let resolved = resolveForJoin(source), let qualifier = resolved.qualifier else { continue }
+            for partner in finder.partners(of: resolved) where own.count < Self.maxJoins {
+                let isTrusted = partner.condition.confidence >= JoinCondition.trusted
+                if isInCurrentDatabase(partner.table) {
+                    boosts.raise(partner.table.table, to: isTrusted ? CompletionRelevance.trustedTable : CompletionRelevance.inferredTable)
+                }
+                guard accepts else { continue }
+                let isRepeated = present.contains(partner.table) && partner.table != resolved.table
+                add(join: partner, to: qualifier, isRepeated: isRepeated, usesAliases: usesAliases, taken: taken)
+            }
+        }
+        return boosts
+    }
+
+    /// Relationships need no columns; without any, names do.
+    private mutating func resolveForJoin(_ source: SQLOutline.Source) -> ScopeSource? {
+        guard let table = scope.baseTable(of: source, in: context.position.block) else { return nil }
+        if schema.relationshipsByTable[table]?.isEmpty == false, schema.columnsByTable[table] == nil {
+            return ScopeSource(outline: source, level: 0, table: table, columns: .none, isKnown: false)
+        }
+        return scope.resolve(source, in: context.position.block)
+    }
+
+    private func isInCurrentDatabase(_ table: TableKey) -> Bool { schema.currentDatabase?.lowercased() == table.database }
+
+    private mutating func add(join partner: JoinPartner, to source: String, isRepeated: Bool, usesAliases: Bool, taken: Set<String>) {
+        let index = schema.indexes[partner.table.database]
+        let table = index?.relation(named: partner.table.table)?.name ?? partner.table.table
+        let database = isInCurrentDatabase(partner.table) ? nil : index?.database ?? partner.table.database
+        let alias = usesAliases || taken.contains(table.lowercased()) ? TableAliases.alias(for: table, taken: taken) : nil
+        let names: (String) -> String = { $0 }
+        func text(_ written: (String) -> String) -> String {
+            let name = [database, table].compactMap { $0.map(written) }.joined(separator: ".")
+            let qualifier = alias ?? written(table)
+            let pairs = partner.condition.pairs.map { (pair: JoinCondition.Pair) -> String in
+                "\(qualifier).\(written(pair.joined)) = \(written(source)).\(written(pair.source))"
+            }
+            let on = letterCase.keyword("ON")
+            let condition = pairs.joined(separator: " \(letterCase.keyword("AND")) ")
+            return [name, alias, on, condition].compactMap { $0 }.joined(separator: " ")
+        }
+        let confidence = partner.condition.confidence
+        let isTrusted = confidence >= JoinCondition.trusted
+        let relevance = isTrusted ? (isRepeated ? CompletionRelevance.repeatedJoin : CompletionRelevance.trustedJoin) + confidence - JoinCondition.trusted
+            : CompletionRelevance.inferredJoin + confidence / 2
+        let start = database.map { $0.utf16.count + 1 } ?? 0
+        add(CompletionItem(kind: .snippet, label: text(names), insertText: text(CompletionEngine.quoteIfNeeded),
+                           detail: confidence >= 100 ? "foreign key" : "relationship", relevance: relevance),
+            matching: start..<(start + table.utf16.count))
+    }
+
+    // MARK: Databases and routines
+
+    /// `qualifying`: a table or routine follows, so the database goes in with its dot and the list of its objects shows.
+    mutating func addDatabases(qualifying: Bool) {
+        for database in schema.databases {
+            let name = context.written(database)
+            add(CompletionItem(kind: .database, label: database, insertText: qualifying ? name + "." : name, detail: "database",
+                               relevance: CompletionRelevance.database, continues: qualifying))
+        }
+    }
+
+    mutating func addProcedures() {
+        autoOpen = .immediately
+        if let index = schema.currentIndex {
+            add(index.procedures, relevance: CompletionRelevance.table)
+        } else if let current = schema.currentDatabase {
+            scope.needsDatabase(current)
+        }
+        addDatabases(qualifying: true)
+    }
+}
