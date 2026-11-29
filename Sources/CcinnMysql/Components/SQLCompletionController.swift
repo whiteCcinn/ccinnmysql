@@ -370,6 +370,7 @@ final class SQLCompletionController: SQLTextInputObserver {
         guard let host, host.acceptsCompletion, let textView, textView.selectedRange().length == 0, !textView.hasMarkedText() else {
             return hide()
         }
+        textView.scrollRangeToVisible(textView.selectedRange())
         let earlier = activeCompletion?.opening.invocation ?? pendingCompletion?.opening.invocation ?? 0
         request(.asked(earlier > 0 ? 2 : 1), keepingList: activeCompletion != nil)
     }
@@ -485,12 +486,22 @@ final class SQLCompletionController: SQLTextInputObserver {
 
     private func showPanel(at location: Int, of textView: SQLTextView) {
         let anchor = textView.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
-        guard let window = textView.window, let screen = Self.screen(showing: anchor, of: window) else { return hidePanel() }
+        guard let window = textView.window, Self.isInView(anchor, of: textView), let screen = Self.screen(showing: anchor, of: window) else {
+            return hidePanel()
+        }
         let panel = panel ?? makePanel()
         panel.show(list, startingOver: !placement.isChosen)
         guard let frame = placement.frame(for: panel.fittingContentSize, at: anchor, in: screen.visibleFrame) else { return hidePanel() }
         panel.open(over: textView, frame: frame)
         watchForDismissal(textView)
+    }
+
+    /// Whether the line at `anchor` (screen coordinates; zero for text out of view) shows in `textView`.
+    private static func isInView(_ anchor: NSRect, of textView: SQLTextView) -> Bool {
+        guard anchor.height > 0, let window = textView.window else { return false }
+        let line = textView.convert(window.convertFromScreen(anchor), from: nil)
+        let visible = textView.visibleRect
+        return line.maxY > visible.minY && line.minY < visible.maxY
     }
 
     /// The screen the caret is on: a window may span two.

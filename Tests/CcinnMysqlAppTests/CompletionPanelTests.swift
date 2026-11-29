@@ -430,6 +430,45 @@ extension CompletionPopupTests {
         #expect(harness.panel == nil)
     }
 
+    @Test func controlSpaceWithTheCaretScrolledOutOfViewScrollsItBackFirst() throws {
+        let script = ScriptedProvider([completionItem("orders")])
+        let harness = EditorHarness(String(repeating: "\n", count: 80) + "select ", completionProvider: script.provider, scrolls: true, height: 200)
+        let screen = try #require(NSScreen.main).visibleFrame
+        harness.window.setFrameOrigin(NSPoint(x: screen.midX - 400, y: screen.midY))
+        harness.placeCaretAtEnd()
+        harness.textView.scroll(.zero)
+        harness.coordinator.forceCompletion()
+        let panel = try #require(harness.panel)
+        // Zero for text out of view.
+        let caret = harness.textView.firstRect(forCharacterRange: NSRange(location: harness.caret, length: 0), actualRange: nil)
+        let visible = harness.window.convertToScreen(harness.textView.convert(harness.textView.visibleRect, to: nil))
+        #expect(caret.height > 0 && visible.minY <= caret.minY && caret.maxY <= visible.maxY, "the caret is in view")
+        #expect(abs(panel.frame.maxY - caret.minY) <= 4 || abs(panel.frame.minY - caret.maxY) <= 4, "and the list is at it")
+    }
+
+    @Test(arguments: ["", "select 1;\n", "\n\n"])
+    func controlSpaceOpensOnAnEmptyLine(_ text: String) {
+        let script = ScriptedProvider([completionItem("SELECT", .keyword)])
+        for scrolls in [false, true] {
+            let harness = EditorHarness(text, completionProvider: script.provider, scrolls: scrolls)
+            harness.placeCaretAtEnd()
+            harness.coordinator.forceCompletion()
+            #expect(harness.panel != nil)
+        }
+    }
+
+    // A name that starts above the visible part (it wraps): the list would be outside the editor.
+    @Test func aNameThatStartsOutOfViewOpensNothing() throws {
+        let script = ScriptedProvider([completionItem("o")])
+        let harness = EditorHarness("select ", completionProvider: script.provider, scrolls: true, height: 60)
+        harness.placeCaretAtEnd()
+        harness.textView.insertText(String(repeating: "o", count: 2_000), replacementRange: harness.textView.selectedRange())
+        script.items = [completionItem(String(repeating: "o", count: 2_100))]
+        harness.coordinator.forceCompletion()
+        #expect(script.requests.count >= 1)
+        #expect(harness.panel == nil)
+    }
+
     @Test func aPressOutsideTheListClosesIt() throws {
         let script = ScriptedProvider([completionItem("orders")])
         let harness = EditorHarness("select ", completionProvider: script.provider)
