@@ -31,11 +31,23 @@ final class CompletionSchemaStore {
         let task: Task<Void, Never>
     }
 
-    /// Columns read from one database, or asked of it, by the keys a snapshot has them under.
+    /// Columns asked of one database, by the keys a snapshot has them under.
     private struct DatabaseTables {
         /// As the server lists it.
         let database: String
         let keys: [TableKey]
+        /// Which database of that name it is.
+        let listing: Listing
+    }
+
+    /// A database that goes and comes back is another one: what was asked of the first says nothing about it.
+    private enum Listing: Equatable {
+        /// The databases were not known yet.
+        case unknown
+        /// Not listed: created elsewhere since, perhaps.
+        case unlisted
+        /// Listed since that many changes of the list.
+        case since(UInt64)
     }
 
     /// Prepares columns in an index (`SchemaIndex.prepareColumns`), off the main actor.
@@ -56,6 +68,8 @@ final class CompletionSchemaStore {
     private var counter: UInt64 = 0
 
     private var databases = CompletionDatabaseNames([])
+    /// Since which change of the list each database has been in it; `nil` before the first.
+    private var listedSince: [String: UInt64]?
     private var lists: [String: LoadedList] = [:]
     private var listFailures: [String: SchemaLoadFailure] = [:]
     /// Under each database's cache name (`CompletionDatabaseNames`).
@@ -79,7 +93,7 @@ final class CompletionSchemaStore {
     /// The object list (`LoadedList.id`) each database's background load got through.
     private var preloadedLists: [String: UInt64] = [:]
 
-    init(loader: CompletionSchemaLoader, now: @escaping @MainActor () -> Date = { Date() },
+    init(loader: CompletionSchemaLoader, now: @escaping @MainActor () -> Date = { CompletionClock.now() },
          pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
          prepare: @escaping Preparation = { $1.prepareColumns($0) }) {
         self.loader = loader
@@ -152,6 +166,16 @@ final class CompletionSchemaStore {
         version &+= 1
     }
 
+    private func listing(of database: String) -> Listing {
+        guard let listedSince else { return .unknown }
+        return listedSince[database].map(Listing.since) ?? .unlisted
+    }
+
+    /// Whether the database `asked` was about is still the one of that name.
+    private func isCurrent(_ asked: DatabaseTables) -> Bool {
+        asked.listing == .unknown || asked.listing == listing(of: asked.database)
+    }
+
     /// Where the columns of a table of `database` are cached.
     private func cacheKey(_ key: TableKey, in database: String) -> TableKey {
         TableKey(database: databases.cacheName(of: database), table: key.table)
@@ -165,6 +189,9 @@ final class CompletionSchemaStore {
         guard !isStopped else { return }
         let before = databases
         databases = CompletionDatabaseNames(names)
+        counter &+= 1
+        let earlier = listedSince ?? [:]
+        listedSince = Dictionary(names.map { ($0, earlier[$0] ?? counter) }, uniquingKeysWith: { (first: UInt64, _: UInt64) -> UInt64 in first })
         forgetSnapshots()
         let moved = before.all.filter { databases.cacheName(of: $0) != before.cacheName(of: $0) }.map(before.cacheName)
         columns.invalidate(columns.columns.keys.filter { moved.contains($0.database) })
@@ -298,7 +325,7 @@ final class CompletionSchemaStore {
         for (database, keys) in fresh {
             counter &+= 1
             let id = counter
-            let tables = DatabaseTables(database: database, keys: keys)
+            let tables = DatabaseTables(database: database, keys: keys, listing: listing(of: database))
             let task = Task { [weak self] in
                 guard let self else { return }
                 await self.loadColumns(tables, load: id)
@@ -318,7 +345,7 @@ final class CompletionSchemaStore {
             let answer = try await loader.columns(asked.database, spellings)
             await prepareAndPublish(answer, asked, startedAt: epoch)
         } catch {
-            guard !isStopped, !error.isCancellation else { return }
+            guard !isStopped, !error.isCancellation, isCurrent(asked) else { return }
             let slots = asked.keys.map { cacheKey($0, in: asked.database) }
             columns.recordFailure(slots, failure(error).reason, startedAt: epoch, now: now())
         }
@@ -353,6 +380,7 @@ final class CompletionSchemaStore {
     private func publish(_ found: [TableKey: [ColumnInfo]], _ asked: DatabaseTables, startedAt epoch: UInt64) {
         guard !isStopped else { return }
         serverAnswered()
+        guard isCurrent(asked) else { return }
         // The cached snapshot is one holder of the dictionary of columns. Others may remain, and the write below then
         // copies the dictionary, not the lists in it (some 0.02 ms for 2,000 tables): an index keeps the one of the last
         // request that named no table, and a request or a preparation in flight its own.
@@ -574,7 +602,8 @@ final class CompletionSchemaStore {
     }
 
     private func loadBatch(_ tables: [String], of database: String) async throws {
-        let asked = DatabaseTables(database: database, keys: Array(Set(tables.map { TableKey(database: database, table: $0) })))
+        let keys = Array(Set(tables.map { TableKey(database: database, table: $0) }))
+        let asked = DatabaseTables(database: database, keys: keys, listing: listing(of: database))
         let epoch = columns.epoch
         let answer = try await loader.columns(database, serverNames(of: tables, in: database))
         await prepareAndPublish(answer, asked, startedAt: epoch)

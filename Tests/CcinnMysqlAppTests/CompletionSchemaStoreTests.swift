@@ -399,6 +399,71 @@ struct CompletionSchemaChangeTests {
         #expect(harness.columns("shop", "invoices") == ["id"])
     }
 
+    /// Loads the columns of `crm.leads` while `meanwhile` happens, and says what is cached of them afterwards.
+    private func loading(_ harness: CompletionSchemaHarness, _ meanwhile: () -> Void) async -> [String]? {
+        await server.hold()
+        let loading = harness.store.load(columns: [key("leads", in: "crm")], databases: [], in: "shop")
+        #expect(await harness.eventually { await !server.heldQueries.isEmpty })
+        meanwhile()
+        await server.stopHolding()
+        await server.release()
+        await loading.value
+        return harness.columns("crm", "leads")
+    }
+
+    @Test func columnsOfADatabaseThatWentMeanwhileAreNotKept() async {
+        await server.set("leads", [column("id")], in: "crm")
+        let harness = harness()
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        #expect(await loading(harness) { harness.store.setDatabases(["shop"]) } == nil)
+        // Nor is the table remembered as missing once its database is there again.
+        harness.store.setDatabases(["shop", "crm"])
+        await harness.store.load(columns: [key("leads", in: "crm")], databases: [], in: "shop").value
+        #expect(harness.columns("crm", "leads") == ["id"])
+    }
+
+    @Test func columnsOfADatabaseThatWentAndCameMeanwhileAreNotKept() async {
+        await server.set("leads", [column("id")], in: "crm")
+        let harness = harness()
+        #expect(await loading(harness) {
+            harness.store.setDatabases(["shop"])
+            harness.store.setDatabases(["shop", "crm"])
+        } == nil, "another database of that name")
+        await server.refuseColumns(refusal)
+        #expect(await loading(harness) {
+            harness.store.setDatabases(["shop"])
+            harness.store.setDatabases(["shop", "crm"])
+        } == nil)
+        await server.refuseColumns(nil)
+        await harness.store.load(columns: [key("leads", in: "crm")], databases: [], in: "shop").value
+        #expect(harness.columns("crm", "leads") == ["id"], "a failure from before does not count either")
+    }
+
+    @Test func columnsAreKeptWhenTheirDatabaseStays() async {
+        await server.set("leads", [column("id")], in: "crm")
+        let listed = harness()
+        #expect(await loading(listed) { listed.store.setDatabases(["crm", "shop", "new"]) } == ["id"])
+        let unknown = CompletionSchemaHarness(server)
+        #expect(await loading(unknown) { unknown.store.setDatabases(["crm", "shop"]) } == ["id"], "asked for before the list was known")
+        let unlisted = CompletionSchemaHarness(server)
+        unlisted.store.setDatabases(["shop"])
+        #expect(await loading(unlisted) { unlisted.store.setDatabases(["shop"]) } == ["id"], "created elsewhere since: asked for all the same")
+    }
+
+    // The Mac's clock can be set back; ages and waits do not depend on it.
+    @Test func theClockOfAgesNeverGoesBack() {
+        var last = CompletionClock.now()
+        for _ in 0..<1_000 {
+            let next = CompletionClock.now()
+            #expect(next >= last)
+            last = next
+        }
+        let start = CompletionClock.now(elapsed: .zero)
+        #expect(abs(CompletionClock.now(elapsed: .seconds(400)).timeIntervalSince(start) - 400) < 0.001)
+        #expect(CompletionClock.now(elapsed: .seconds(-5)) == start, "an age is never negative")
+    }
+
     @Test func aListOfADatabaseNoLongerListedIsNotKept() async {
         let harness = harness()
         harness.store.setDatabases(["shop"])
