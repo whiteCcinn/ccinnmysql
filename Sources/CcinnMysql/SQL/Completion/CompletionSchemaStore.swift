@@ -156,7 +156,7 @@ final class CompletionSchemaStore {
         cachedSnapshot = nil
         forgetColumnsNotListed(in: objects)
         schemaChanged()
-        if objects.database == focused { startBackground(objects.database) }
+        if objects.database == focused, mayPreload(objects.database) { startBackground() }
     }
 
     /// Tables that are gone (dropped elsewhere, or with their database). Not where another database of that name in other
@@ -392,21 +392,35 @@ final class CompletionSchemaStore {
         }
     }
 
+    /// Starts what is due: the focused database's load, and columns that got old wherever they are, with or without one.
     private func resumeBackground(checksAge: Bool) {
-        guard let focused, let list = lists[focused], !background.isRunning else { return }
-        let hasNewList: Bool = preloadedLists[focused] != list.id
+        guard !background.isRunning else { return }
         let hasOldColumns: Bool = checksAge && !columns.stale(now: now()).isEmpty
-        if hasNewList || hasOldColumns || relationships.needsDeclared(focused) { startBackground(focused) }
+        if hasOldColumns || isPreloadDue { startBackground() }
     }
 
-    private func startBackground(_ database: String) {
-        guard SchemaCachePolicy.mayRetry(failedAt: backgroundFailures[database], now: now()) else { return }
-        background.start { [weak self] piece in await self?.preload(database, piece: piece) }
+    /// The focused database has a list its load has not got through, or old foreign keys, and no load of it failed within
+    /// the last minute.
+    private var isPreloadDue: Bool {
+        guard let focused, let list = lists[focused], mayPreload(focused) else { return false }
+        return preloadedLists[focused] != list.id || relationships.needsDeclared(focused)
     }
 
-    /// Tables the editor names, the foreign keys, the other tables, then columns that got old.
+    private func mayPreload(_ database: String) -> Bool {
+        SchemaCachePolicy.mayRetry(failedAt: backgroundFailures[database], now: now())
+    }
+
+    private func startBackground() {
+        background.start { [weak self] piece in
+            guard let self, !self.isStopped else { return }
+            if self.isPreloadDue, let focused = self.focused { await self.preload(focused, piece: piece) }
+            await self.reloadOldColumns(piece: piece)
+        }
+    }
+
+    /// Tables the editor names, the foreign keys, then the other tables.
     private func preload(_ database: String, piece: UInt64) async {
-        guard !isStopped, let list = lists[database] else { return }
+        guard let list = lists[database] else { return }
         relationships.refreshKnown(database)
         let plan = await preloadPlan(of: list)
         do {
@@ -415,12 +429,22 @@ final class CompletionSchemaStore {
                 try await relationships.loadDeclared(database, tables: foreignKeyTables(in: database))
             }
             try await loadBatches(plan.others, of: database, piece: piece)
-            for (other, tables) in serverNames(of: Array(columns.stale(now: now()))) {
-                try await loadBatches(tables, of: other, piece: piece)
-            }
             if background.isCurrent(piece) { preloadedLists[database] = list.id }
         } catch {
             if !isStopped, !error.isCancellation { backgroundFailures[database] = now() }
+        }
+    }
+
+    /// Columns older than `SchemaCachePolicy.maxAge`. After a failure what is cached stays, and none of it is asked for
+    /// again within a minute.
+    private func reloadOldColumns(piece: UInt64) async {
+        let old = Array(columns.stale(now: now()))
+        let epoch = columns.epoch
+        do {
+            for (database, tables) in serverNames(of: old) { try await loadBatches(tables, of: database, piece: piece) }
+        } catch {
+            guard !isStopped, !error.isCancellation else { return }
+            columns.recordFailure(columns.stale(now: now()).intersection(old), startedAt: epoch, now: now())
         }
     }
 
