@@ -46,7 +46,7 @@ struct SchemaColumnCacheTests {
         var cache = SchemaColumnCache()
         _ = cache.store([key("orders"): [column("id")]], asked: [key("orders")], startedAt: cache.epoch, now: start)
         let later = start.addingTimeInterval(SchemaCachePolicy.maxAge + 1)
-        cache.recordFailure([key("orders"), key("customers")], now: later)
+        cache.recordFailure([key("orders"), key("customers")], startedAt: cache.epoch, now: later)
         #expect(cache.columns[key("orders")] != nil)
         #expect(cache.stale(now: later).isEmpty)
         #expect(!cache.needsLoad(key("customers"), now: later))
@@ -66,6 +66,15 @@ struct SchemaColumnCacheTests {
         #expect(cache.needsLoad(key("orders"), now: start), "not a miss either: it loads again")
         _ = cache.store([key("orders"): [column("new")]], asked: [key("orders")], startedAt: cache.epoch, now: start)
         #expect(cache.columns[key("orders")]?.map(\.name) == ["new"])
+    }
+
+    @Test func aFailureFromBeforeADropDoesNotDelayTheNextLoad() {
+        var cache = SchemaColumnCache()
+        let before = cache.epoch
+        cache.invalidate([key("orders")])
+        cache.recordFailure([key("orders"), key("customers")], startedAt: before, now: start)
+        #expect(cache.needsLoad(key("orders"), now: start))
+        #expect(!cache.needsLoad(key("customers"), now: start))
     }
 
     @Test func clearingDropsEverythingIncludingLoadsInFlight() {

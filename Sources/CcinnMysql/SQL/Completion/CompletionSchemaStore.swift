@@ -1,0 +1,400 @@
+import CcinnMysqlKit
+import Foundation
+import MySQLKit
+
+/// What completion knows about one connection's schema, and loading it: one prepared index per loaded database, the
+/// columns and how tables join. A request takes a snapshot (no copying), reports what it missed (`load`), and is told
+/// by `version` whether anything changed since.
+///
+/// Columns arrive two ways. A request's missing tables load at once, in queries of their own. The database of the SQL
+/// tab in front (`focus`) also loads in the background: one query at a time, after any request's, in batches that each
+/// change `version` once; it stops on the first error and is tried again later.
+@MainActor
+final class CompletionSchemaStore {
+    /// How often a request checks for schema older than `SchemaCachePolicy.maxAge`.
+    private static let staleCheckInterval: TimeInterval = 30
+    /// Pause between background queries on servers that open table files for them.
+    private static let tableFilePause = Duration.milliseconds(50)
+    /// UTF-16 units of the editor's text read for the tables to load first.
+    private nonisolated static let maxFocusText = 500_000
+
+    private struct LoadedList {
+        let id: UInt64
+        let objects: CompletionObjectList
+        var loadedAt: Date
+    }
+
+    private struct RunningLoad {
+        let id: UInt64
+        let task: Task<Void, Never>
+    }
+
+    /// Loads a database's object list (`reload`: even if it is loaded), hands it to `objectsDidLoad` or
+    /// `objectsDidFail`, and returns.
+    var loadObjectList: @MainActor (_ database: String, _ reload: Bool) async -> Void = { _, _ in }
+    /// Changes whenever a snapshot would.
+    private(set) var version: UInt64 = 0
+
+    private let loader: CompletionSchemaLoader
+    private let now: @MainActor () -> Date
+    private let pause: @Sendable (Duration) async -> Void
+    private let relationships: CompletionRelationships
+    private var isStopped = false
+    private var counter: UInt64 = 0
+
+    private var databases: [String] = []
+    /// Databases by lower-cased name; several where names differ only by letter case.
+    private var databaseSpellings: [String: [String]] = [:]
+    private var lists: [String: LoadedList] = [:]
+    private var listFailures: [String: Date] = [:]
+    private var columns = SchemaColumnCache()
+    /// Requests' loads in flight, by table.
+    private var columnLoads: [TableKey: RunningLoad] = [:]
+    private var lastStaleCheck = Date.distantPast
+    /// Without a current database, until anything changes.
+    private var cachedSnapshot: SchemaSnapshot?
+
+    /// What `focus` asked for, and the listed database that is.
+    private var focusRequest: String?
+    private var focusText = ""
+    private var focused: String?
+    private let background = SerialBackgroundWork()
+    private var backgroundFailures: [String: Date] = [:]
+    /// The object list (`LoadedList.id`) each database's background load got through.
+    private var preloadedLists: [String: UInt64] = [:]
+
+    init(loader: CompletionSchemaLoader, now: @escaping @MainActor () -> Date = { Date() },
+         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.loader = loader
+        self.now = now
+        self.pause = pause
+        relationships = CompletionRelationships(loader: loader, now: now)
+        relationships.didChange = { [weak self] in self?.schemaChanged() }
+    }
+
+    /// The window is closing: nothing loads any more and nothing in flight is kept.
+    func stop() {
+        isStopped = true
+        background.cancel()
+        for load in columnLoads.values { load.task.cancel() }
+        columnLoads.removeAll()
+        relationships.stop()
+    }
+
+    // MARK: Reading
+
+    func snapshot(currentDatabase: String?) -> SchemaSnapshot {
+        var snapshot = cachedSnapshot ?? makeSnapshot()
+        snapshot.currentDatabase = currentDatabase
+        if let currentDatabase, let list = lists[currentDatabase] {
+            // Where databases differ only by letter case, the one the tab is in wins.
+            let key = currentDatabase.lowercased()
+            if (databaseSpellings[key]?.count ?? 0) > 1 { snapshot.indexes[key] = list.objects.index }
+        }
+        return snapshot
+    }
+
+    private func makeSnapshot() -> SchemaSnapshot {
+        var indexes: [String: SchemaIndex] = [:]
+        for database in lists.keys.sorted() where indexes[database.lowercased()] == nil {
+            indexes[database.lowercased()] = lists[database]?.objects.index
+        }
+        let snapshot = SchemaSnapshot(currentDatabase: nil, databases: databases, indexes: indexes, columnsByTable: columns.columns,
+                                      relationshipsByTable: relationships.index)
+        cachedSnapshot = snapshot
+        return snapshot
+    }
+
+    private func schemaChanged() {
+        cachedSnapshot = nil
+        version &+= 1
+    }
+
+    // MARK: Databases and object lists
+
+    /// The server's databases. Those gone are forgotten.
+    func setDatabases(_ names: [String]) {
+        guard !isStopped else { return }
+        databases = names
+        databaseSpellings = Dictionary(grouping: names) { $0.lowercased() }
+        let listed = Set(names)
+        lists = lists.filter { listed.contains($0.key) }
+        listFailures = listFailures.filter { listed.contains($0.key) }
+        preloadedLists = preloadedLists.filter { listed.contains($0.key) }
+        cachedSnapshot = nil
+        _ = columns.keep(databases: Set(databaseSpellings.keys))
+        relationships.keep(databases: listed)
+        schemaChanged()
+        refocus()
+    }
+
+    func objectsDidLoad(_ objects: CompletionObjectList) {
+        guard !isStopped else { return }
+        counter &+= 1
+        lists[objects.database] = LoadedList(id: counter, objects: objects, loadedAt: now())
+        listFailures[objects.database] = nil
+        schemaChanged()
+        if objects.database == focused { startBackground(objects.database) }
+    }
+
+    func objectsDidFail(_ database: String) {
+        guard !isStopped else { return }
+        listFailures[database] = now()
+    }
+
+    /// The listed database `name` means: exactly that, or in another letter case.
+    private func listedDatabase(_ name: String) -> String? {
+        guard let spellings = databaseSpellings[name.lowercased()] else { return nil }
+        return spellings.contains(name) ? name : spellings.first
+    }
+
+    private func mayLoadList(_ database: String) -> Bool {
+        lists[database] == nil && SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: now())
+    }
+
+    // MARK: Loading for a request
+
+    /// Starts loading what a request missed, at once and whether or not anyone waits; the task ends when it is loaded.
+    /// Tables and lists that were missing or refused within the last minute are left alone.
+    @discardableResult
+    func load(columns keys: [TableKey], databases missing: [String]) -> Task<Void, Never> {
+        guard !isStopped else { return Task {} }
+        var wantedLists = Set(missing.compactMap(listedDatabase).filter(mayLoadList))
+        var ready: [TableKey] = []
+        var waiting: [TableKey] = []
+        for key in keys {
+            // A key is lower-cased; only the list knows how a case-sensitive server spells the table.
+            let unlisted = loader.namesAreCaseSensitive ? (databaseSpellings[key.database] ?? []).filter(mayLoadList) : []
+            if unlisted.isEmpty {
+                ready.append(key)
+            } else {
+                waiting.append(key)
+                wantedLists.formUnion(unlisted)
+            }
+        }
+        let loads = startColumnLoads(ready)
+        let orderedLists = wantedLists.sorted()
+        return Task { [weak self] in
+            for database in orderedLists { await self?.loadObjectList(database, false) }
+            let late = self?.startColumnLoads(waiting) ?? []
+            for load in loads + late { await load.value }
+        }
+    }
+
+    /// Loads the columns of a table about to be used: it was just accepted in a completion list.
+    func prefetch(table: String, in database: String) {
+        load(columns: [TableKey(database: database, table: table)], databases: [])
+    }
+
+    private func startColumnLoads(_ keys: [TableKey]) -> [Task<Void, Never>] {
+        guard !isStopped else { return [] }
+        let moment = now()
+        var tasks: [UInt64: Task<Void, Never>] = [:]
+        var fresh: [TableKey] = []
+        for key in Set(keys) {
+            if let running = columnLoads[key] {
+                tasks[running.id] = running.task
+            } else if columns.needsLoad(key, now: moment) {
+                fresh.append(key)
+            }
+        }
+        for group in Dictionary(grouping: fresh, by: \.database).values {
+            counter &+= 1
+            let id = counter
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.loadColumns(group, load: id)
+            }
+            for key in group { columnLoads[key] = RunningLoad(id: id, task: task) }
+            tasks[id] = task
+        }
+        return Array(tasks.values)
+    }
+
+    private func loadColumns(_ keys: [TableKey], load id: UInt64) async {
+        defer {
+            for key in keys where columnLoads[key]?.id == id { columnLoads[key] = nil }
+        }
+        let epoch = columns.epoch
+        do {
+            var found: [TableKey: [ColumnInfo]] = [:]
+            for (database, tables) in serverNames(of: keys) {
+                let answer = try await loader.columns(database, tables)
+                found.merge(byKey(answer, in: database)) { (first: [ColumnInfo], _: [ColumnInfo]) -> [ColumnInfo] in first }
+            }
+            publish(found, asked: keys, startedAt: epoch)
+        } catch {
+            guard !isStopped, !error.isCancellation else { return }
+            columns.recordFailure(keys, startedAt: epoch, now: now())
+        }
+    }
+
+    /// The databases and tables `keys` may mean, as the server spells them.
+    private func serverNames(of keys: [TableKey]) -> [(database: String, tables: [String])] {
+        var names: [String: Set<String>] = [:]
+        for key in keys {
+            for database in databaseSpellings[key.database] ?? [key.database] {
+                names[database, default: []].formUnion(lists[database]?.objects.tableNames(matching: key.table) ?? [key.table])
+            }
+        }
+        return names.keys.sorted().map { ($0, (names[$0] ?? []).sorted()) }
+    }
+
+    private func byKey(_ answer: [String: [ColumnInfo]], in database: String) -> [TableKey: [ColumnInfo]] {
+        let index = lists[database]?.objects.index
+        return SchemaColumnCache.byKey(answer, database: database) { index?.object(named: $0)?.name }
+    }
+
+    private func publish(_ found: [TableKey: [ColumnInfo]], asked: [TableKey], startedAt epoch: UInt64) {
+        guard !isStopped else { return }
+        // The cached snapshot shares the columns: dropped first, storing into them need not copy them.
+        cachedSnapshot = nil
+        if columns.store(found, asked: asked, startedAt: epoch, now: now()) { schemaChanged() }
+    }
+
+    // MARK: Freshness
+
+    /// A request was made in `currentDatabase`: looks after schema that got old. Cheap.
+    func requested(in currentDatabase: String?, databases used: [String] = []) {
+        guard !isStopped else { return }
+        if let focused { relationships.refreshKnown(focused) }
+        let moment = now()
+        let checksAge = moment.timeIntervalSince(lastStaleCheck) > Self.staleCheckInterval
+        if checksAge {
+            lastStaleCheck = moment
+            for database in Set(([currentDatabase].compactMap { $0 } + used).compactMap(listedDatabase)) {
+                guard let list = lists[database], SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment),
+                      SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: moment) else { continue }
+                Task { [weak self] in await self?.loadObjectList(database, true) }
+            }
+        }
+        resumeBackground(checksAge: checksAge)
+    }
+
+    /// After DDL: the columns of the tables it names are dropped (loads in flight included) and the foreign keys of its
+    /// databases are read again. The caller reloads their object lists.
+    func schemaDidChange(_ change: SchemaChange) {
+        guard !isStopped else { return }
+        cachedSnapshot = nil
+        for key in change.tables { columnLoads[key] = nil }
+        if columns.invalidate(change.tables) { schemaChanged() }
+        for database in Set(change.databases.compactMap(listedDatabase)) {
+            backgroundFailures[database] = nil
+            relationships.reloadDeclared(database, tables: foreignKeyTables(in: database))
+        }
+    }
+
+    /// Everything is loaded again when next needed (Refresh Schemas).
+    func reset() {
+        guard !isStopped else { return }
+        cachedSnapshot = nil
+        columns.removeAll()
+        columnLoads.removeAll()
+        listFailures.removeAll()
+        backgroundFailures.removeAll()
+        preloadedLists.removeAll()
+        lastStaleCheck = .distantPast
+        for database in lists.keys { lists[database]?.loadedAt = .distantPast }
+        relationships.expire()
+        schemaChanged()
+        refocus()
+    }
+
+    // MARK: Background loading
+
+    /// The database of the SQL tab in front (`nil`: there is no SQL tab) and the text of its editor, whose tables load
+    /// first.
+    func focus(on database: String?, text: String) {
+        guard !isStopped else { return }
+        focusRequest = database
+        focusText = text
+        refocus()
+    }
+
+    private func refocus() {
+        let database = focusRequest.flatMap(listedDatabase).flatMap { SchemaInfo(name: $0).isSystem ? nil : $0 }
+        if database != focused {
+            focused = database
+            // Its current query finishes and its answer is kept: killing a query costs the server more.
+            background.end()
+        }
+        guard let database else { return }
+        if mayLoadList(database) {
+            Task { [weak self] in await self?.loadObjectList(database, false) }
+        } else {
+            resumeBackground(checksAge: true)
+        }
+    }
+
+    private func resumeBackground(checksAge: Bool) {
+        guard let focused, let list = lists[focused], !background.isRunning else { return }
+        let isDue = preloadedLists[focused] != list.id || relationships.needsDeclared(focused)
+            || (checksAge && !columns.stale(now: now()).isEmpty)
+        if isDue { startBackground(focused) }
+    }
+
+    private func startBackground(_ database: String) {
+        guard SchemaCachePolicy.mayRetry(failedAt: backgroundFailures[database], now: now()) else { return }
+        background.start { [weak self] piece in await self?.preload(database, piece: piece) }
+    }
+
+    /// Tables the editor names, the foreign keys, the other tables, then columns that got old.
+    private func preload(_ database: String, piece: UInt64) async {
+        guard !isStopped, let list = lists[database] else { return }
+        relationships.refreshKnown(database)
+        let plan = await preloadPlan(of: list)
+        do {
+            try await loadBatches(plan.named, of: database, piece: piece)
+            if relationships.needsDeclared(database), await mayContinue(piece) {
+                try await relationships.loadDeclared(database, tables: foreignKeyTables(in: database))
+            }
+            try await loadBatches(plan.others, of: database, piece: piece)
+            for (other, tables) in serverNames(of: Array(columns.stale(now: now()))) {
+                try await loadBatches(tables, of: other, piece: piece)
+            }
+            if background.isCurrent(piece) { preloadedLists[database] = list.id }
+        } catch {
+            if !isStopped, !error.isCancellation { backgroundFailures[database] = now() }
+        }
+    }
+
+    private func preloadPlan(of list: LoadedList) async -> ColumnPreloadPlan {
+        let (index, text, cache, moment) = (list.objects.index, focusText, columns, now())
+        return await Task.detached(priority: .utility) { () -> ColumnPreloadPlan in
+            let mentioned = SQLMentionedNames(sql: text, currentDatabase: index.database, maxLength: Self.maxFocusText)
+            let limit = ColumnPreloadPlan.tableLimit - cache.count(in: index.database)
+            return ColumnPreloadPlan(index: index, named: mentioned.tables, limit: limit) { !cache.needsLoad($0, now: moment) }
+        }.value
+    }
+
+    private func loadBatches(_ tables: [String], of database: String, piece: UInt64) async throws {
+        for batch in ColumnPreloadPlan.batches(of: tables) {
+            guard await mayContinue(piece) else { return }
+            try await loadBatch(batch, of: database)
+        }
+    }
+
+    /// Before each background query: requests' queries go first, and the server gets a moment. `false` once this piece of
+    /// work is over.
+    private func mayContinue(_ piece: UInt64) async -> Bool {
+        if loader.opensTableFiles, background.isCurrent(piece) { await pause(Self.tableFilePause) }
+        while background.isCurrent(piece), let load = columnLoads.values.first { await load.task.value }
+        return background.isCurrent(piece) && !isStopped
+    }
+
+    private func loadBatch(_ tables: [String], of database: String) async throws {
+        let objects = lists[database]?.objects
+        let spellings = Set(tables.flatMap { objects?.tableNames(matching: $0) ?? [$0] }).sorted()
+        let keys = Array(Set(tables.map { TableKey(database: database, table: $0) }))
+        let epoch = columns.epoch
+        let answer = try await loader.columns(database, spellings)
+        publish(byKey(answer, in: database), asked: keys, startedAt: epoch)
+    }
+
+    /// The tables to read foreign keys of; `nil` for all. A large database on a server that opens every table's file for
+    /// the question is asked only about as many tables as are preloaded.
+    private func foreignKeyTables(in database: String) -> [String]? {
+        guard loader.opensTableFiles, let objects = lists[database]?.objects, objects.relationCount > ColumnPreloadPlan.tableLimit else { return nil }
+        return ColumnPreloadPlan(index: objects.index, named: [], limit: ColumnPreloadPlan.tableLimit) { _ in false }.others
+    }
+}

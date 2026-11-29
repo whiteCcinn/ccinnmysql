@@ -1,0 +1,683 @@
+import CcinnMysqlKit
+import Foundation
+import MySQLKit
+import Testing
+@testable import CcinnMysql
+
+private func key(_ table: String, in database: String = "shop") -> TableKey { TableKey(database: database, table: table) }
+
+private let refusal = MySQLError(.server, "SELECT command denied", code: 1142)
+private let broken = MySQLError(.network, "The connection broke")
+
+private typealias ColumnQuery = CompletionSchemaServer.ColumnQuery
+
+@Suite("Completion schema: snapshots and requests", .serialized)
+@MainActor
+struct CompletionSchemaRequestTests {
+    private let server = CompletionSchemaServer(tables: ["shop": ["orders": [column("id"), column("total", 2)], "customers": [column("id")]],
+                                                         "crm": ["leads": [column("id")]]])
+
+    private func harness(namesAreCaseSensitive: Bool = false) -> CompletionSchemaHarness {
+        let harness = CompletionSchemaHarness(server, namesAreCaseSensitive: namesAreCaseSensitive)
+        harness.store.setDatabases(["shop", "crm", "mysql"])
+        harness.list(["orders", "customers"], in: "shop")
+        harness.list(["leads"], in: "crm")
+        return harness
+    }
+
+    @Test func oneIndexPerLoadIsSharedByEverySnapshot() {
+        let harness = harness()
+        harness.publish("shop")
+        let first = harness.store.snapshot(currentDatabase: "shop")
+        let second = harness.store.snapshot(currentDatabase: "crm")
+        #expect(first.indexes["shop"] === second.indexes["shop"])
+        #expect(first.currentDatabase == "shop" && second.currentDatabase == "crm")
+        #expect(first.objects(in: "SHOP")?.map(\.name) == ["orders", "customers"])
+        #expect(first.objects(in: "crm") == nil, "not loaded")
+        let version = harness.store.version
+        harness.publish("shop")
+        #expect(harness.store.version == version + 1)
+        #expect(harness.store.snapshot(currentDatabase: "shop").indexes["shop"] !== first.indexes["shop"], "a reload builds a new one")
+        #expect(first.objects(in: "shop")?.count == 2, "a snapshot never changes")
+    }
+
+    @Test func commentsReachTheSnapshot() {
+        let harness = harness()
+        var orders = DatabaseObject(schema: "shop", name: "orders", kind: .table)
+        orders.comment = "One row per order"
+        harness.objectLists["shop"] = [orders]
+        harness.publish("shop")
+        #expect(harness.store.snapshot(currentDatabase: "shop").object(named: "ORDERS", in: "shop")?.comment == "One row per order")
+    }
+
+    @Test func missingColumnsLoadAndChangeTheVersionOnce() async {
+        let harness = harness()
+        harness.publish("shop")
+        let version = harness.store.version
+        await harness.store.load(columns: [key("orders"), key("customers")], databases: []).value
+        #expect(harness.columns("shop", "orders") == ["id", "total"])
+        #expect(harness.columns("shop", "customers") == ["id"])
+        #expect(harness.store.version == version + 1)
+        #expect(await server.columnQueries == [ColumnQuery(database: "shop", tables: ["customers", "orders"])], "one query for both")
+    }
+
+    @Test func theSameTableIsNotAskedForTwiceAtOnce() async {
+        let harness = harness()
+        harness.publish("shop")
+        await server.hold()
+        let first = harness.store.load(columns: [key("orders")], databases: [])
+        let second = harness.store.load(columns: [key("orders"), key("customers")], databases: [])
+        #expect(await harness.eventually { await server.heldQueries.count == 2 })
+        #expect(await server.columnQueries.map(\.tables) == [["orders"], ["customers"]])
+        await server.release()
+        await first.value
+        await second.value
+        #expect(harness.columns("shop", "orders") != nil && harness.columns("shop", "customers") != nil)
+    }
+
+    // The editor cancels the request of the previous key; what it asked for still arrives.
+    @Test func aCancelledRequestStillFillsTheCache() async {
+        let harness = harness()
+        harness.publish("shop")
+        let loading = harness.store.load(columns: [key("orders")], databases: [])
+        loading.cancel()
+        #expect(await harness.eventually { harness.columns("shop", "orders") != nil })
+    }
+
+    @Test func aMissingTableIsAskedForOnceAMinute() async {
+        let harness = harness()
+        harness.publish("shop")
+        for _ in 0..<5 { await harness.store.load(columns: [key("ord")], databases: []).value }
+        #expect(await server.columnQueries.count == 1)
+        harness.now += SchemaCachePolicy.failureBackoff + 1
+        await harness.store.load(columns: [key("ord")], databases: []).value
+        #expect(await server.columnQueries.count == 2)
+    }
+
+    // The old cache asked again on every key when the server refused.
+    @Test func aRefusingServerIsAskedOnceAMinute() async {
+        let harness = harness()
+        harness.publish("shop")
+        await server.refuseColumns(refusal)
+        for _ in 0..<5 { await harness.store.load(columns: [key("orders")], databases: []).value }
+        #expect(await server.columnQueries.count == 1)
+        await server.refuseColumns(nil)
+        harness.now += SchemaCachePolicy.failureBackoff + 1
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(harness.columns("shop", "orders") != nil)
+    }
+
+    @Test func missingListsLoadOnceAndFailuresWait() async {
+        let harness = harness()
+        await harness.store.load(columns: [], databases: ["SHOP", "nowhere"]).value
+        #expect(harness.listLoads == ["shop"], "an unknown database is not asked for")
+        harness.objectLists["crm"] = nil
+        for _ in 0..<3 { await harness.store.load(columns: [], databases: ["crm"]).value }
+        #expect(harness.listLoads == ["shop", "crm"])
+    }
+
+    // lower_case_table_names=0: keys are lower-cased, the server wants its own spelling.
+    @Test func caseSensitiveServersAreAskedWithTheirOwnSpelling() async {
+        await server.set("Invoices", [column("id"), column("due", 2)], in: "shop")
+        let harness = harness(namesAreCaseSensitive: true)
+        harness.list(["Invoices"], in: "shop")
+        await harness.store.load(columns: [key("invoices")], databases: []).value
+        #expect(harness.listLoads == ["shop"], "only the list knows the spelling")
+        #expect(await server.columnQueries == [ColumnQuery(database: "shop", tables: ["Invoices"])])
+        #expect(harness.columns("shop", "INVOICES") == ["id", "due"])
+    }
+
+    @Test func tablesAndDatabasesThatDifferOnlyByCase() async {
+        await server.set("Orders", [column("id"), column("legacy", 2)], in: "shop")
+        await server.set("orders", [column("id"), column("only_here", 2)], in: "Shop")
+        let harness = harness(namesAreCaseSensitive: true)
+        harness.store.setDatabases(["Shop", "shop"])
+        harness.list(["orders", "Orders"], in: "shop")
+        harness.list(["orders", "big"], in: "Shop")
+        harness.publish("shop")
+        harness.publish("Shop")
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(Set(await server.columnQueries.map(\.database)) == ["shop", "Shop"])
+        #expect(await server.columnQueries.first { $0.database == "shop" }?.tables == ["Orders", "orders"])
+        #expect(harness.store.snapshot(currentDatabase: "Shop").objects(in: "shop")?.map(\.name) == ["orders", "big"], "the tab's own database wins")
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "shop")?.map(\.name) == ["orders", "Orders"])
+    }
+
+    @Test func droppedDatabasesLeaveTheSnapshot() async {
+        let harness = harness()
+        harness.publish("shop")
+        harness.publish("crm")
+        await harness.store.load(columns: [key("leads", in: "crm")], databases: []).value
+        harness.store.setDatabases(["shop"])
+        let snapshot = harness.store.snapshot(currentDatabase: "shop")
+        #expect(snapshot.objects(in: "crm") == nil)
+        #expect(snapshot.columns(database: "crm", table: "leads") == nil)
+        #expect(snapshot.objects(in: "shop") != nil)
+    }
+
+    @Test func twoWindowsOnOneConnectionAreIndependent() async {
+        let first = harness()
+        let second = harness()
+        first.publish("shop")
+        second.publish("shop")
+        await first.store.load(columns: [key("orders")], databases: []).value
+        first.store.stop()
+        await second.store.load(columns: [key("orders")], databases: []).value
+        #expect(second.columns("shop", "orders") != nil)
+    }
+
+    // Closing the window, then connecting again: the old window's late answers go nowhere.
+    @Test func nothingArrivesAfterStop() async {
+        let harness = harness()
+        harness.publish("shop")
+        await server.hold()
+        let loading = harness.store.load(columns: [key("orders")], databases: [])
+        #expect(await harness.eventually { await !server.heldQueries.isEmpty })
+        let version = harness.store.version
+        harness.store.stop()
+        await server.release()
+        await loading.value
+        harness.publish("shop")
+        harness.store.focus(on: "shop", text: "")
+        harness.store.setDatabases([])
+        await harness.settle()
+        #expect(harness.store.version == version)
+        #expect(harness.columns("shop", "orders") == nil)
+        #expect(await server.columnQueries.count == 1)
+    }
+}
+
+@Suite("Completion schema: DDL and age", .serialized)
+@MainActor
+struct CompletionSchemaChangeTests {
+    private let server = CompletionSchemaServer(tables: ["shop": ["orders": [column("id")], "customers": [column("id")]]])
+
+    private func harness() -> CompletionSchemaHarness {
+        let harness = CompletionSchemaHarness(server)
+        harness.store.setDatabases(["shop", "crm"])
+        harness.list(["orders", "customers"], in: "shop")
+        harness.publish("shop")
+        return harness
+    }
+
+    private func change(_ sql: String) -> SchemaChange { SchemaChange(sql: sql, currentDatabase: "shop") }
+
+    @Test func alterDropsTheColumnsAndOnlyThose() async {
+        let harness = harness()
+        await harness.store.load(columns: [key("orders"), key("customers")], databases: []).value
+        await server.set("orders", [column("id"), column("paid_at", 2)], in: "shop")
+        harness.store.schemaDidChange(change("ALTER TABLE orders ADD COLUMN paid_at DATETIME"))
+        #expect(harness.columns("shop", "orders") == nil)
+        #expect(harness.columns("shop", "customers") == ["id"])
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(harness.columns("shop", "orders") == ["id", "paid_at"])
+    }
+
+    @Test func columnsReadBeforeTheAlterAreNotBelieved() async {
+        let harness = harness()
+        await server.hold()
+        let before = harness.store.load(columns: [key("orders")], databases: [])
+        #expect(await harness.eventually { await !server.heldQueries.isEmpty })
+        await server.set("orders", [column("id"), column("paid_at", 2)], in: "shop")
+        harness.store.schemaDidChange(change("ALTER TABLE orders ADD COLUMN paid_at DATETIME"))
+        await server.stopHolding()
+        // A request right after the DDL does not wait for the old answer.
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(harness.columns("shop", "orders") == ["id", "paid_at"])
+        await server.release()
+        await before.value
+        #expect(harness.columns("shop", "orders") == ["id", "paid_at"], "the older answer arrived last and is ignored")
+    }
+
+    @Test func aCreatedTableIsSuggestedRightAfterTheReload() async {
+        let harness = harness()
+        await harness.store.load(columns: [key("refunds")], databases: []).value // asked for before it existed
+        await server.set("refunds", [column("id")], in: "shop")
+        harness.store.schemaDidChange(change("CREATE TABLE refunds (id INT)"))
+        harness.list(["orders", "customers", "refunds"], in: "shop")
+        harness.publish("shop")
+        #expect(harness.store.snapshot(currentDatabase: "shop").object(named: "refunds", in: "shop") != nil)
+        await harness.store.load(columns: [key("refunds")], databases: []).value
+        #expect(harness.columns("shop", "refunds") == ["id"], "having been missing does not delay it")
+    }
+
+    @Test func foreignKeysAreReadAgainAfterDDL() async {
+        let harness = harness()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.foreignKeyQueries.count == 1 })
+        await harness.settle()
+        await server.setKeys(["orders": [ForeignKeyInfo(name: "fk", columns: ["customer_id"], referencedSchema: "shop", referencedTable: "customers",
+                                                        referencedColumns: ["id"])]], in: "shop")
+        harness.store.schemaDidChange(change("ALTER TABLE orders ADD CONSTRAINT fk FOREIGN KEY (customer_id) REFERENCES customers (id)"))
+        #expect(await harness.eventually { harness.store.snapshot(currentDatabase: "shop").relationshipsByTable[key("customers")]?.count == 1 })
+        await server.setKeys([:], in: "shop")
+        harness.store.schemaDidChange(change("ALTER TABLE orders DROP FOREIGN KEY fk"))
+        #expect(await harness.eventually { harness.store.snapshot(currentDatabase: "shop").relationshipsByTable.isEmpty })
+    }
+
+    @Test func refreshLoadsEverythingAgain() async {
+        let harness = harness()
+        await harness.store.load(columns: [key("orders"), key("gone")], databases: []).value
+        harness.store.reset()
+        #expect(harness.columns("shop", "orders") == nil)
+        await harness.store.load(columns: [key("orders"), key("gone")], databases: []).value
+        #expect(harness.columns("shop", "orders") != nil)
+        #expect(await server.columnQueries.count == 2, "what was missing is asked for again too")
+    }
+
+    @Test func oldListsAndColumnsReloadInTheBackground() async {
+        let harness = harness()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "orders") != nil })
+        await harness.settle()
+        await server.set("orders", [column("id"), column("paid_at", 2)], in: "shop")
+        harness.store.requested(in: "shop")
+        await harness.settle()
+        #expect(harness.listLoads.isEmpty, "nothing is old yet")
+        harness.now += SchemaCachePolicy.maxAge + 60
+        harness.store.requested(in: "shop")
+        #expect(await harness.eventually { harness.columns("shop", "orders") == ["id", "paid_at"] })
+        #expect(harness.listLoads == ["shop"])
+        let queries = await server.columnQueries.count
+        for _ in 0..<5 { harness.store.requested(in: "shop") }
+        await harness.settle()
+        #expect(await server.columnQueries.count == queries, "every key does not check again")
+    }
+}
+
+@Suite("Completion schema: background columns", .serialized)
+@MainActor
+struct CompletionPreloadTests {
+    private func harness(_ server: CompletionSchemaServer, opensTableFiles: Bool = false) -> CompletionSchemaHarness {
+        let harness = CompletionSchemaHarness(server, opensTableFiles: opensTableFiles)
+        harness.store.setDatabases(["shop", "crm", "mysql"])
+        return harness
+    }
+
+    @Test func startsOnceTheListHasLoadedNamedTablesFirst() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(5)])
+        let harness = harness(server)
+        harness.list((0..<5).map { "t\($0)" }, in: "shop")
+        harness.store.focus(on: "shop", text: "SELECT * FROM t3 JOIN shop.T1 ON 1 = 1")
+        #expect(await harness.eventually { harness.columns("shop", "t4") != nil })
+        #expect(harness.listLoads == ["shop"], "the list is loaded too when it is not")
+        #expect(await server.columnQueries.map(\.tables) == [["t1", "t3"], ["t0", "t2", "t4"]])
+        #expect(await server.mostColumnQueriesInFlight == 1)
+        #expect(await server.foreignKeyQueries.count == 1)
+    }
+
+    @Test func noTabNoLoadAndNeverASystemDatabase() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(3), "mysql": CompletionSchemaServer.numbered(3)])
+        let harness = harness(server)
+        harness.list(["t0"], in: "shop")
+        harness.list(["t0"], in: "mysql")
+        harness.publish("shop")
+        harness.publish("mysql")
+        harness.store.focus(on: nil, text: "")
+        await harness.settle()
+        harness.store.focus(on: "mysql", text: "SELECT * FROM t0")
+        await harness.settle()
+        harness.store.focus(on: "nowhere", text: "")
+        await harness.settle()
+        #expect(await server.columnQueries.isEmpty)
+        #expect(await server.foreignKeyQueries.isEmpty)
+    }
+
+    @Test func eachBatchChangesTheVersionOnce() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(450)])
+        let harness = harness(server)
+        harness.list((0..<450).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        let version = harness.store.version
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "t449") != nil })
+        await harness.settle()
+        #expect(await server.columnQueries.map(\.tables.count) == [200, 200, 50])
+        #expect(harness.store.version == version + 3)
+    }
+
+    @Test func twentyThousandTablesLoadTwoThousandAndTheRestOnDemand() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(20_000)])
+        let harness = harness(server)
+        harness.list((0..<20_000).map { "t\($0)" }, in: "shop")
+        harness.store.focus(on: "shop", text: "SELECT * FROM t19999")
+        #expect(await harness.eventually { harness.store.snapshot(currentDatabase: "shop").columnsByTable.count == ColumnPreloadPlan.tableLimit })
+        await harness.settle()
+        #expect(harness.store.snapshot(currentDatabase: "shop").columnsByTable.count == ColumnPreloadPlan.tableLimit)
+        #expect(harness.columns("shop", "t19999") != nil)
+        #expect(harness.columns("shop", "t15000") == nil)
+        await harness.store.load(columns: [key("t15000")], databases: []).value
+        #expect(harness.columns("shop", "t15000") != nil)
+        // Reloading the list does not start another two thousand.
+        harness.publish("shop")
+        await harness.settle()
+        #expect(harness.store.snapshot(currentDatabase: "shop").columnsByTable.count == ColumnPreloadPlan.tableLimit + 1)
+    }
+
+    @Test func aRequestIsNotQueuedBehindTheBackgroundLoad() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(600)])
+        let harness = harness(server)
+        harness.list((0..<600).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.hold { $0.tables.count > 1 }
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        // Both a table further back in the queue and one in the batch that is stuck right now.
+        await harness.store.load(columns: [key("t599")], databases: []).value
+        await harness.store.load(columns: [key("t0")], databases: []).value
+        #expect(harness.columns("shop", "t599") != nil && harness.columns("shop", "t0") != nil)
+        #expect(await server.heldQueries.count == 1)
+        await server.stopHolding()
+        await server.release()
+        #expect(await harness.eventually { harness.columns("shop", "t598") != nil })
+    }
+
+    @Test func theNextBatchWaitsForARequestsQuery() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(400), "crm": ["leads": [column("id")]]])
+        let harness = harness(server)
+        harness.list((0..<400).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.hold()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        let request = harness.store.load(columns: [key("leads", in: "crm")], databases: [])
+        #expect(await harness.eventually { await server.heldQueries.count == 2 })
+        await server.hold { $0.database == "crm" || $0.tables.count > 1 }
+        await server.releaseFirst()
+        await harness.settle()
+        #expect(await server.heldQueries.map(\.database) == ["crm"], "the second batch has not started")
+        await server.stopHolding()
+        await server.release()
+        await request.value
+        #expect(await harness.eventually { harness.columns("shop", "t399") != nil })
+    }
+
+    @Test func serversThatOpenTableFilesGetAPauseBeforeEachBatch() async {
+        let modern = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(400)])
+        let old = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(400)])
+        for (server, opensTableFiles) in [(modern, false), (old, true)] {
+            let harness = harness(server, opensTableFiles: opensTableFiles)
+            harness.list((0..<400).map { "t\($0)" }, in: "shop")
+            harness.publish("shop")
+            harness.store.focus(on: "shop", text: "")
+            #expect(await harness.eventually { harness.columns("shop", "t399") != nil })
+        }
+        #expect(await modern.pauses.isEmpty)
+        let pauses = await old.pauses
+        #expect(pauses.count >= 2 && pauses.allSatisfy { $0 == .milliseconds(50) })
+        #expect(await old.foreignKeyQueries.first?.tables == nil, "a database of ordinary size is asked as a whole")
+    }
+
+    @Test func foreignKeysOfAHugeDatabaseAreBoundedOnOldServers() async {
+        let server = CompletionSchemaServer()
+        let harness = harness(server, opensTableFiles: true)
+        harness.list((0..<5_000).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.foreignKeyQueries.count == 1 })
+        #expect(await server.foreignKeyQueries.first?.tables?.count == ColumnPreloadPlan.tableLimit)
+    }
+
+    @Test func anErrorStopsItUntilAMinuteLater() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(1_000)])
+        let harness = harness(server)
+        harness.list((0..<1_000).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.refuseColumns(broken)
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.columnQueries.count == 1 })
+        for _ in 0..<5 {
+            harness.store.requested(in: "shop")
+            harness.store.focus(on: "shop", text: "")
+            harness.publish("shop")
+        }
+        await harness.settle()
+        #expect(await server.columnQueries.count == 1)
+        await server.refuseColumns(nil)
+        harness.now += SchemaCachePolicy.failureBackoff + 1
+        harness.store.requested(in: "shop")
+        #expect(await harness.eventually { harness.columns("shop", "t999") != nil })
+    }
+
+    @Test func refusedForeignKeysDoNotStopTheColumns() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(3)])
+        let harness = harness(server)
+        harness.list(["t0", "t1", "t2"], in: "shop")
+        harness.publish("shop")
+        await server.refuseForeignKeys(refusal)
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "t2") != nil })
+        for _ in 0..<5 { harness.store.requested(in: "shop") }
+        await harness.settle()
+        #expect(await server.foreignKeyQueries.count == 1, "not asked again on every key")
+    }
+
+    @Test func switchingTheDatabaseEndsTheOldLoadAfterItsQuery() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(1_000), "crm": ["leads": [column("id")]]])
+        let harness = harness(server)
+        harness.list((0..<1_000).map { "t\($0)" }, in: "shop")
+        harness.list(["leads"], in: "crm")
+        harness.publish("shop")
+        harness.publish("crm")
+        await server.hold { $0.database == "shop" }
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        harness.store.focus(on: "crm", text: "")
+        await harness.settle()
+        #expect(await server.columnQueries.count == 1, "one query at a time")
+        await server.stopHolding()
+        await server.release()
+        #expect(await harness.eventually { harness.columns("crm", "leads") != nil })
+        await harness.settle()
+        #expect(await server.columnQueries.map(\.database) == ["shop", "crm"], "the old database's other batches never run")
+        #expect(harness.columns("shop", "t0") != nil, "what its last query read is kept")
+        // Back again: it goes on where it stopped.
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "t999") != nil })
+        #expect(await server.mostColumnQueriesInFlight == 1)
+    }
+
+    @Test func switchingToADatabaseWhoseListIsNotLoadedYet() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(400), "crm": ["leads": [column("id")]]])
+        let harness = harness(server)
+        harness.list((0..<400).map { "t\($0)" }, in: "shop")
+        harness.list(["leads"], in: "crm")
+        harness.publish("shop")
+        await server.hold { $0.database == "shop" }
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        harness.store.focus(on: "crm", text: "")
+        await server.stopHolding()
+        await server.release()
+        #expect(await harness.eventually { harness.columns("crm", "leads") != nil })
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "t399") != nil }, "an ended load does not block the next one")
+    }
+
+    @Test func closingTheLastTabEndsIt() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(1_000)])
+        let harness = harness(server)
+        harness.list((0..<1_000).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.hold()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        harness.store.focus(on: nil, text: "")
+        await server.stopHolding()
+        await server.release()
+        await harness.settle()
+        #expect(await server.columnQueries.count == 1)
+    }
+
+    @Test func stoppingCancelsTheRunningQuery() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(1_000)])
+        let harness = harness(server)
+        harness.list((0..<1_000).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.hold()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        harness.store.stop()
+        await server.release()
+        await harness.settle()
+        #expect(await server.columnQueries.count == 1)
+        #expect(harness.columns("shop", "t0") == nil)
+    }
+
+    @Test func aTableDroppedBetweenListAndColumnsIsLeftAlone() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(3)])
+        let harness = harness(server)
+        harness.list(["t0", "gone", "t2"], in: "shop")
+        harness.publish("shop")
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "t2") != nil })
+        await harness.settle()
+        harness.publish("shop")
+        await harness.settle()
+        #expect(await server.columnQueries.count == 1, "it is not asked for again at once")
+        #expect(harness.columns("shop", "gone") == nil)
+    }
+
+    @Test func ddlDuringTheLoadReadsItsTableAgain() async {
+        let server = CompletionSchemaServer(tables: ["shop": ["orders": [column("id")], "customers": [column("id")]]])
+        let harness = harness(server)
+        harness.list(["orders", "customers"], in: "shop")
+        harness.publish("shop")
+        await server.hold()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.heldQueries.count == 1 })
+        await server.set("orders", [column("id"), column("paid_at", 2)], in: "shop")
+        harness.store.schemaDidChange(SchemaChange(sql: "ALTER TABLE orders ADD COLUMN paid_at DATETIME", currentDatabase: "shop"))
+        harness.publish("shop")
+        await server.stopHolding()
+        await server.release()
+        #expect(await harness.eventually { harness.columns("shop", "orders") == ["id", "paid_at"] })
+        #expect(harness.columns("shop", "customers") == ["id"])
+    }
+}
+
+@Suite("Completion schema: relationships", .serialized)
+@MainActor
+struct CompletionRelationshipTests {
+    private let server = CompletionSchemaServer(tables: ["shop": ["orders": [column("id")], "customers": [column("id")]], "crm": ["leads": [column("id")]]])
+
+    private func harness() -> CompletionSchemaHarness {
+        let harness = CompletionSchemaHarness(server)
+        harness.store.setDatabases(["shop", "crm"])
+        harness.list(["orders", "customers"], in: "shop")
+        harness.list(["leads"], in: "crm")
+        harness.publish("shop")
+        harness.publish("crm")
+        return harness
+    }
+
+    private func inferred(_ confidence: Int) -> SchemaRelationship {
+        SchemaRelationship(from: key("orders"), fromColumns: ["customer_id"], to: key("customers"), toColumns: ["id"], confidence: confidence)
+    }
+
+    private func relationships(_ harness: CompletionSchemaHarness, _ table: String) -> [SchemaRelationship]? {
+        harness.store.snapshot(currentDatabase: "shop").relationshipsByTable[key(table)]
+    }
+
+    @Test func declaredAndKnownMergeUnderBothTables() async {
+        await server.setKeys(["orders": [ForeignKeyInfo(name: "fk", columns: ["customer_id"], referencedSchema: "shop", referencedTable: "customers",
+                                                        referencedColumns: ["id"]),
+                                         ForeignKeyInfo(name: "fk2", columns: ["lead_id"], referencedSchema: "crm", referencedTable: "leads",
+                                                        referencedColumns: ["id"])]], in: "shop")
+        await server.setKnown(KnownRelationships(file: nil, relationships: [inferred(60)]))
+        let harness = harness()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { relationships(harness, "orders")?.count == 2 })
+        await harness.settle()
+        #expect(relationships(harness, "customers") == [inferred(100)], "the declared key wins over the inferred one")
+        #expect(harness.store.snapshot(currentDatabase: "shop").relationshipsByTable[key("leads", in: "crm")]?.count == 1)
+    }
+
+    @Test func aChangedKnowledgeFileIsReadAgain() async {
+        let harness = harness()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { await server.knowledgeReads == 1 })
+        await server.setKnown(KnownRelationships(file: nil, relationships: [inferred(60)]))
+        for _ in 0..<10 { harness.store.requested(in: "shop") }
+        await harness.settle()
+        #expect(await server.knowledgeReads == 1, "not looked at on every key")
+        harness.now += CompletionRelationships.knowledgeCheckInterval
+        harness.store.requested(in: "shop")
+        #expect(await harness.eventually { relationships(harness, "orders") == [inferred(60)] })
+        await server.setKnown(KnownRelationships(file: nil, relationships: []))
+        harness.now += CompletionRelationships.knowledgeCheckInterval
+        harness.store.requested(in: "shop")
+        #expect(await harness.eventually { relationships(harness, "orders") == nil }, "rejected in the app, gone from completion")
+    }
+
+    @Test func anUnchangedReloadIsNoChange() async {
+        await server.setKnown(KnownRelationships(file: nil, relationships: [inferred(60)]))
+        let harness = harness()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { relationships(harness, "orders") != nil })
+        await harness.settle()
+        let version = harness.store.version
+        harness.now += CompletionRelationships.knowledgeCheckInterval
+        harness.store.requested(in: "shop")
+        await harness.settle()
+        #expect(harness.store.version == version)
+    }
+}
+
+@Suite("Serial background work", .serialized)
+@MainActor
+struct SerialBackgroundWorkTests {
+    private actor Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        func pass() async { if !isOpen { await withCheckedContinuation { waiting.append($0) } } }
+        func open() {
+            isOpen = true
+            for continuation in waiting { continuation.resume() }
+            waiting = []
+        }
+    }
+
+    private func settle() async {
+        for _ in 0..<20 {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test func onePieceAtATimeAndOnlyTheNewestCounts() async {
+        let work = SerialBackgroundWork()
+        let gate = Gate()
+        var log: [String] = []
+        work.start { piece in
+            log.append("a")
+            await gate.pass()
+            log.append(work.isCurrent(piece) ? "a goes on" : "a ends")
+        }
+        await settle()
+        work.start { _ in log.append("b") }
+        work.start { _ in log.append("c") }
+        await settle()
+        #expect(log == ["a"])
+        #expect(work.isRunning)
+        await gate.open()
+        await settle()
+        #expect(log == ["a", "a ends", "c"], "b was replaced before it began")
+        #expect(!work.isRunning)
+    }
+
+    @Test func anEndedPieceIsNotRunningAndDoesNotBlockTheNext() async {
+        let work = SerialBackgroundWork()
+        let gate = Gate()
+        var log: [String] = []
+        work.start { _ in await gate.pass() }
+        await settle()
+        work.end()
+        #expect(!work.isRunning)
+        await gate.open()
+        await settle()
+        work.start { _ in log.append("next") }
+        await settle()
+        #expect(log == ["next"])
+    }
+}

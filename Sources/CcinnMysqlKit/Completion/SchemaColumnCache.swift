@@ -62,9 +62,11 @@ public struct SchemaColumnCache: Sendable {
         return changed
     }
 
-    /// The load of `keys` failed: what is cached stays, and nothing of it is asked again for a minute.
-    public mutating func recordFailure(_ keys: some Sequence<TableKey>, now: Date) {
-        for key in keys { failedAt[key] = now }
+    /// The load of `keys` that started in `epoch` failed: what is cached stays, and nothing of it is asked again for a
+    /// minute.
+    public mutating func recordFailure(_ keys: some Sequence<TableKey>, startedAt epoch: UInt64, now: Date) {
+        guard epoch >= clearedAt else { return }
+        for key in keys where (invalidatedAt[key] ?? 0) <= epoch { failedAt[key] = now }
     }
 
     /// Drops `keys` and distrusts their loads in flight. Returns whether any of them was cached.
