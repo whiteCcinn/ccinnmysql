@@ -14,6 +14,9 @@ struct CompletionPart: Sendable {
     var minimumPrefix = 0
     /// The best class its matches reach: names offered with a qualifier match behind the names that need none.
     var bestMatch = CompletionMatch.whole
+    /// What its items are worth when typed in full, instead of their relevance: a word of the grammar is not replaced by
+    /// a column of that name that nobody has mentioned.
+    var relevanceInFull: Int?
     /// Offered only because everything was asked for: behind all that fits the position, however well it matches.
     var isExtra = false
     /// What stands before every label (`ads.`), which the typed letters are not matched with.

@@ -166,9 +166,23 @@ struct CompletionCandidatesTests {
 
     @Test func columnsOfTablesNotInTheStatementDoNotReplaceWords() {
         #expect(Self.labels("SELECT case|", schema: Self.wordy).first == "CASE")
-        #expect(Self.labels("SELECT count|", schema: Self.wordy).first == "COUNT")
+        #expect(Self.labels("SELECT count|", schema: Self.wordy).prefix(2) == ["COUNT", "count"], "the column is still listed")
         #expect(Self.labels("SELECT distinct|", schema: Self.wordy).first == "DISTINCT")
         #expect(Self.labels("SELECT quantity|", schema: Self.wordy).first == "quantity")
+    }
+
+    /// Usage sorts before length, so a longer name used often must not pass one typed in full.
+    @Test func usageDoesNotLiftALongerNameOverOneTypedInFull() {
+        let options = CompletionOptions(usage: CompletionUsage(counts: ["note_text": 500, "nullable": 500, "t_log": 500]))
+        let columns = ["note", "note_text", "nullable"].map { CompletionFixture.column($0) }
+        let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop"], objectsByDatabase: ["shop": CompletionFixture.objects(.table, "t", "t_log")],
+                                    columnsByTable: [TableKey(database: "shop", table: "t"): columns])
+        func labels(_ text: String) -> [String] { Self.complete(text, schema: schema, options: options).items.map(\.label) }
+        #expect(labels("SELECT note|").prefix(2) == ["note", "note_text"], "also before there is a FROM")
+        #expect(labels("SELECT no|").first == "note_text", "until it is typed in full")
+        #expect(labels("SELECT note| FROM t").prefix(2) == ["note", "note_text"])
+        #expect(labels("UPDATE t SET note = null|").prefix(2) == ["NULL", "nullable"])
+        #expect(labels("SELECT * FROM t|").prefix(2) == ["t", "t_log"])
     }
 
     @Test func whatDoesNotFitNeverComesFirst() {
