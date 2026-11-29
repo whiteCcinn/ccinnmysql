@@ -270,9 +270,11 @@ struct CompletionUsageTrackerTests {
         clock.now += 10
         await history.add("SELECT * FROM customers")
         for _ in 0..<10 { tracker.historyDidChange() }
+        // At its own (low) priority.
+        #expect(await eventually { await !waits.asked.isEmpty })
         await settle()
-        #expect(await history.reads == 1, "one count is waiting, not ten")
-        #expect(await waits.asked == [20])
+        #expect(await waits.asked == [20], "one count is waiting, not ten")
+        #expect(await history.reads == 1)
         await waits.open()
         #expect(await eventually { tracker.usage.weight(of: "customers") > 0 })
         #expect(await history.reads == 2)
