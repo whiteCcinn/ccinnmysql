@@ -51,6 +51,32 @@ struct CompletionSchemaTests {
         #expect(SchemaChange(sql: "CREATE DATABASE", currentDatabase: "shop").databases == ["shop"])
     }
 
+    // MySQL allows a reserved word as a name right after a dot, and a name that starts with digits.
+    @Test func aReservedWordAfterADotIsAName() {
+        for (sql, table) in [("ALTER TABLE shop.order ADD c INT", "order"), ("DROP TABLE shop.key", "key"), ("ALTER TABLE `shop`.group ADD c INT", "group"),
+                             ("TRUNCATE TABLE shop . select", "select"), ("DROP TABLE shop.`order`", "order")] {
+            let change = SchemaChange(sql: sql, currentDatabase: "crm")
+            #expect(change.databases.contains("shop"), "\(sql)")
+            #expect(change.tables.contains(TableKey(database: "shop", table: table)), "\(sql)")
+        }
+        let digits = SchemaChange(sql: "DROP TABLE shop.2024_orders", currentDatabase: "crm")
+        #expect(digits.databases.contains("shop"))
+        #expect(digits.tables.contains(TableKey(database: "shop", table: "2024_orders")))
+        #expect(!SchemaChange(sql: "ALTER TABLE orders ADD KEY (id)", currentDatabase: "shop").tables.contains(TableKey(database: "shop", table: "key")))
+    }
+
+    // MariaDB.
+    @Test func replacingADatabaseChangesTheList() {
+        for sql in ["CREATE OR REPLACE DATABASE zoo", "create or replace schema `zoo` character set utf8mb4"] {
+            let change = SchemaChange(sql: sql, currentDatabase: "shop")
+            #expect(change.changesDatabaseList, "\(sql)")
+            #expect(change.databases.contains("zoo"), "\(sql)")
+            #expect(change.droppedDatabase == "zoo", "its tables are gone: \(sql)")
+        }
+        #expect(!SchemaChange(sql: "CREATE OR REPLACE TABLE zoo (id INT)", currentDatabase: "shop").changesDatabaseList)
+        #expect(SchemaChange(sql: "CREATE OR REPLACE VIEW zoo AS SELECT 1", currentDatabase: "shop").droppedDatabase == nil)
+    }
+
     @Test func onlyADroppedDatabaseIsGone() {
         #expect(SchemaChange(sql: "DROP DATABASE IF EXISTS `my zoo`", currentDatabase: "shop").droppedDatabase == "my zoo")
         #expect(SchemaChange(sql: "/* x */ DROP SCHEMA zoo", currentDatabase: nil).droppedDatabase == "zoo")

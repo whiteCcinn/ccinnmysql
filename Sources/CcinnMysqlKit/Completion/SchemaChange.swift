@@ -7,9 +7,9 @@ public struct SchemaChange: Sendable, Equatable {
     /// As written in the statement (case kept); match them case-insensitively.
     public let databases: Set<String>
     public let tables: Set<TableKey>
-    /// `CREATE`/`DROP DATABASE` (or `SCHEMA`): the list of databases changed.
+    /// `CREATE`/`DROP DATABASE` (or `SCHEMA`, or `CREATE OR REPLACE`): the list of databases changed.
     public let changesDatabaseList: Bool
-    /// `DROP DATABASE`: the database that is gone.
+    /// `DROP DATABASE`, `CREATE OR REPLACE DATABASE`: the database that is gone, with its tables.
     public let droppedDatabase: String?
 
     /// `mode`: how the session that ran `sql` lexes it.
@@ -18,16 +18,16 @@ public struct SchemaChange: Sendable, Equatable {
         let tokens = lexer.tokens().filter { $0.kind != .comment }
         let database = DatabaseStatement(tokens: tokens, lexer: lexer)
         changesDatabaseList = database.map { $0.verb != .alter } ?? false
-        droppedDatabase = database?.verb == .drop ? database?.name : nil
+        droppedDatabase = database?.verb == .drop || database?.verb == .replace ? database?.name : nil
         let mentioned = SQLMentionedNames(tokens: tokens, lexer: lexer, currentDatabase: currentDatabase)
         databases = mentioned.databases.union([database?.name].compactMap { $0 })
         tables = mentioned.tables
     }
 }
 
-/// `CREATE`, `ALTER` or `DROP` `DATABASE` (`SCHEMA`), and the database it names, if it does.
+/// `CREATE` (`OR REPLACE`, MariaDB), `ALTER` or `DROP` `DATABASE` (`SCHEMA`), and the database it names, if it does.
 private struct DatabaseStatement {
-    enum Verb { case create, alter, drop }
+    enum Verb { case create, replace, alter, drop }
 
     let verb: Verb
     let name: String?
@@ -38,14 +38,18 @@ private struct DatabaseStatement {
             guard index < tokens.count, tokens[index].kind == .keyword || tokens[index].kind == .identifier else { return "" }
             return lexer.text(of: tokens[index]).uppercased()
         }
+        var index = 1
         switch word(0) {
+        case "CREATE" where word(1) == "OR" && word(2) == "REPLACE":
+            verb = .replace
+            index = 3
         case "CREATE": verb = .create
         case "ALTER": verb = .alter
         case "DROP": verb = .drop
         default: return nil
         }
-        guard ["DATABASE", "SCHEMA"].contains(word(1)) else { return nil }
-        var index = 2
+        guard ["DATABASE", "SCHEMA"].contains(word(index)) else { return nil }
+        index += 1
         if word(index) == "IF" {
             index += 1
             while ["NOT", "EXISTS"].contains(word(index)) { index += 1 }
