@@ -115,7 +115,7 @@ struct SQLEditor: NSViewRepresentable {
         textView.string = text
         textView.textStorage?.delegate = context.coordinator
         context.coordinator.diagnostics = diagnostics
-        context.coordinator.textChanged()
+        context.coordinator.rehighlight()
         context.coordinator.observeScrolling(of: scrollView)
         if focusOnAppear {
             DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
@@ -151,13 +151,18 @@ struct SQLEditor: NSViewRepresentable {
             }
         }
         private var pendingEdits: [SQLTextEdit] = []
-        private var statements: [SQLStatement] = []
-        private var highlightedStatement: NSRange?
+        /// What the text storage holds, lexed.
+        let editorText: SQLEditorText
+        private let highlighter: SQLHighlighter
+        /// The string last seen to be what the text storage holds, while it still is.
+        private var shownText: NSString?
         private lazy var completion = SQLCompletionController(host: self)
         private var observers: [any NSObjectProtocol] = []
 
         init(_ parent: SQLEditor) {
             self.parent = parent
+            editorText = SQLEditorText(mode: parent.lexingMode)
+            highlighter = SQLHighlighter(text: editorText)
             super.init()
         }
 
@@ -195,6 +200,11 @@ struct SQLEditor: NSViewRepresentable {
             let edit = SQLTextEdit.made(in: textStorage.mutableString, editedRange: editedRange, changeInLength: delta)
                 ?? SQLTextEdit(range: 0..<Int.max, replacementLength: 0)
             MainActor.assumeIsolated {
+                shownText = nil
+                if let storage = textView?.textStorage {
+                    let isFollowed = editorText.follow(edit, in: storage)
+                    highlighter.follow(isFollowed ? edit : nil)
+                }
                 guard !isApplyingBinding else { return }
                 pendingEdits.append(edit)
             }
@@ -207,9 +217,9 @@ struct SQLEditor: NSViewRepresentable {
         func update(from editor: SQLEditor) {
             let modeChanged = editor.lexingMode != parent.lexingMode
             parent = editor
-            guard let textView else { return }
+            guard let textView, let storage = textView.textStorage else { return }
             if modeChanged { rehighlight() }
-            textView.isEditable = editor.isEditable
+            if textView.isEditable != editor.isEditable { textView.isEditable = editor.isEditable }
             if textView.hasMarkedText() { return }
             if !pendingEdits.isEmpty {
                 // Edits without a `textDidChange` (e.g. a cancelled composition): report them now, after
@@ -221,26 +231,36 @@ struct SQLEditor: NSViewRepresentable {
                 return
             }
             let text = editor.text
-            if textView.string != text {
+            if !shows(text, in: storage) {
                 hideCompletions()
                 isApplyingBinding = true
                 textView.string = text
                 isApplyingBinding = false
                 pendingEdits.removeAll()
+                shownText = text as NSString
                 // The model's diagnostics already describe the new text.
                 diagnostics = editor.diagnostics
-                let length = (text as NSString).length
-                textView.setSelectedRange(NSRange(location: min(editor.selection.location, length), length: 0))
+                textView.setSelectedRange(NSRange(location: min(editor.selection.location, storage.length), length: 0))
                 textChanged()
             } else if diagnostics != editor.diagnostics {
                 diagnostics = editor.diagnostics
                 diagnosticsDidChange()
             }
             let selection = editor.selection
-            if selection != textView.selectedRange(), NSMaxRange(selection) <= (textView.string as NSString).length, !isTrackingSelection {
+            if selection != textView.selectedRange(), NSMaxRange(selection) <= storage.length, !isTrackingSelection {
                 textView.setSelectedRange(selection)
                 textView.scrollRangeToVisible(selection)
             }
+        }
+
+        /// Whether the text view holds exactly `text`. Comparing costs the length of the text, so it is done once for a
+        /// string: the one the editor wrote to the binding comes back with every update.
+        private func shows(_ text: String, in storage: NSTextStorage) -> Bool {
+            let text = text as NSString
+            if text === shownText { return true }
+            guard storage.length == text.length, storage.mutableString.isEqual(to: text as String) else { return false }
+            shownText = text
+            return true
         }
 
         var hasPendingEdits: Bool { !pendingEdits.isEmpty }
@@ -255,11 +275,16 @@ struct SQLEditor: NSViewRepresentable {
             let edits = pendingEdits
             pendingEdits.removeAll()
             if !edits.isEmpty, !diagnostics.isEmpty {
-                diagnostics = SQLDiagnosticTracker.apply(edits, to: diagnostics)
+                let remaining = SQLDiagnosticTracker.apply(edits, to: diagnostics)
+                // Underlines move with their text; those of diagnostics that are gone are to be removed, wherever they are.
+                if remaining.count != diagnostics.count { highlighter.invalidate() }
+                diagnostics = remaining
             }
             // Before the text: the model adjusts its diagnostics for exactly these edits.
             parent.onEdit?(edits)
-            parent.text = textView.string
+            let text = textView.string
+            shownText = text as NSString
+            parent.text = text
             textChanged()
             completion.didEdit(edits)
         }
@@ -280,45 +305,21 @@ struct SQLEditor: NSViewRepresentable {
             if pendingEdits.isEmpty { completion.selectionDidChange(to: range) }
         }
 
-        /// Lexed tokens of the current text (UTF-16 ranges, sorted).
-        private var tokens: [SQLToken] = []
-        private var functionTokens = Set<Int>()
-        private var highlightedRange = NSRange(location: 0, length: 0)
-        private static let highlightLimit = 4_000_000
-
         func textChanged() {
-            ruler?.textDidChange()
-            rehighlight()
+            guard let storage = textView?.textStorage else { return }
+            // Every edit is followed; a storage that was filled before it had its delegate is read.
+            if editorText.lines.length != storage.length { return rehighlight() }
+            ruler?.show(editorText.lines)
+            highlightVisibleRange()
         }
 
-        /// Re-lexes the text (linear, no layout work) and recolours what is on screen. Colours are layout
-        /// manager temporary attributes, so typing never invalidates the layout of the whole document.
+        /// Reads the whole text (the session lexes it differently, or the editor has just been given it) and colours it.
         func rehighlight() {
-            guard let textView else { return }
-            let text = textView.string
-            let length = (text as NSString).length
-            if length <= Self.highlightLimit {
-                let lexer = SQLLexer(text, mode: parent.lexingMode)
-                tokens = lexer.tokens()
-                statements = SQLStatementSplitter.split(text, mode: parent.lexingMode)
-                var functions = Set<Int>()
-                for index in tokens.indices.dropLast() where tokens[index].kind == .identifier {
-                    let next = tokens[index + 1]
-                    if next.kind == .punctuation, next.range.count == 1, lexer.units[next.range.lowerBound] == 0x28,
-                       SQLFunctions.names.contains(lexer.text(of: tokens[index]).uppercased()) {
-                        functions.insert(index)
-                    }
-                }
-                functionTokens = functions
-            } else {
-                tokens = []
-                functionTokens = []
-                statements = []
-            }
-            highlightedRange = NSRange(location: 0, length: 0)
-            highlightVisibleRange(force: true)
-            highlightedStatement = nil
-            updateStatementHighlight()
+            guard let storage = textView?.textStorage else { return }
+            editorText.mode = parent.lexingMode
+            editorText.read(storage)
+            highlighter.follow(nil)
+            textChanged()
         }
 
         /// Diagnostics changed but the text did not: re-apply underlines (no re-lexing) and redraw messages.
@@ -328,71 +329,19 @@ struct SQLEditor: NSViewRepresentable {
 
         /// Colours the visible characters (plus a margin). Called after edits and when scrolling.
         func highlightVisibleRange(force: Bool = false) {
-            guard let textView, let layoutManager = textView.layoutManager, let container = textView.textContainer else { return }
-            let length = (textView.string as NSString).length
-            let glyphs = layoutManager.glyphRange(forBoundingRect: textView.visibleRect, in: container)
-            let visible = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-            let start = max(0, visible.location - 4_000)
-            let end = min(length, NSMaxRange(visible) + 4_000)
-            let target = NSRange(location: start, length: max(0, end - start))
-            if !force, NSLocationInRange(visible.location, highlightedRange), NSMaxRange(visible) <= NSMaxRange(highlightedRange) { return }
-            highlightedRange = target
-            for key in [NSAttributedString.Key.foregroundColor, .underlineStyle, .underlineColor] {
-                layoutManager.removeTemporaryAttribute(key, forCharacterRange: target)
-            }
-            // First token that ends after `start` (binary search).
-            var low = 0
-            var high = tokens.count
-            while low < high {
-                let mid = (low + high) / 2
-                if tokens[mid].range.upperBound <= start { low = mid + 1 } else { high = mid }
-            }
-            var index = low
-            while index < tokens.count, tokens[index].range.lowerBound < end {
-                let token = tokens[index]
-                let color: NSColor? = switch token.kind {
-                case .keyword: .syntaxKeyword
-                case .identifier: functionTokens.contains(index) ? .syntaxFunction : nil
-                case .quotedIdentifier: .syntaxQuoted
-                case .string: .syntaxString
-                case .number: .syntaxNumber
-                case .comment: .syntaxComment
-                case .executableComment: .syntaxVariable
-                case .variable: .syntaxVariable
-                case .operator, .punctuation: .secondaryLabelColor
-                }
-                if let color, token.range.upperBound <= length {
-                    layoutManager.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: token.nsRange)
-                }
-                index += 1
-            }
-            for diagnostic in diagnostics {
-                // Exactly the marked text, clipped to the re-coloured window (and the text).
-                let lower = max(diagnostic.range.lowerBound, start)
-                let upper = min(diagnostic.range.upperBound, end, length)
-                guard lower < upper else { continue }
-                let color: NSColor = diagnostic.severity == .error ? .systemRed : .systemOrange
-                layoutManager.addTemporaryAttributes([.underlineStyle: NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue,
-                                                      .underlineColor: color], forCharacterRange: NSRange(location: lower, length: upper - lower))
-            }
+            guard let textView else { return }
+            if force { highlighter.invalidate() }
+            highlighter.update(textView, diagnostics: diagnostics, statementAt: highlightedCursor)
         }
 
         private func updateStatementHighlight() {
-            guard parent.highlightsCurrentStatement, let textView, let layoutManager = textView.layoutManager else { return }
-            let length = (textView.string as NSString).length
-            let cursor = textView.selectedRange().location
-            var target: NSRange?
-            if statements.count > 1 {
-                let statement = statements.first { $0.range.lowerBound <= cursor && cursor <= $0.range.upperBound }
-                    ?? statements.last { $0.range.upperBound <= cursor }
-                if let statement { target = NSRange(location: statement.range.lowerBound, length: statement.range.count) }
-            }
-            guard target != highlightedStatement else { return }
-            layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: length))
-            if let target, NSMaxRange(target) <= length {
-                layoutManager.addTemporaryAttribute(.backgroundColor, value: NSColor.currentStatement, forCharacterRange: target)
-            }
-            highlightedStatement = target
+            guard let textView else { return }
+            highlighter.updateStatement(textView, at: highlightedCursor)
+        }
+
+        /// Where the statement to highlight is; `nil` when none is to be.
+        private var highlightedCursor: Int? {
+            parent.highlightsCurrentStatement ? textView?.selectedRange().location : nil
         }
 
         // MARK: Key handling
@@ -416,9 +365,7 @@ struct SQLEditor: NSViewRepresentable {
 
         func completionStatementRange(at cursor: Int) -> Range<Int>? {
             guard let length = textView?.textStorage?.length else { return nil }
-            let start = min(statements.last { $0.range.lowerBound <= cursor }?.range.lowerBound ?? 0, cursor)
-            let end = max(statements.first { $0.range.lowerBound > cursor }?.range.lowerBound ?? length, cursor)
-            return start <= end ? start..<end : nil
+            return editorText.statementRange(at: cursor, length: length)
         }
 
         /// The items the popup lists; `nil` while it is hidden.
@@ -721,17 +668,10 @@ final class LineNumberRulerView: NSRulerView {
         super.init(coder: coder)
     }
 
-    func textDidChange() {
-        guard let textView else { return }
-        var starts = [0]
-        let units = textView.string.utf16
-        var offset = 0
-        for unit in units {
-            offset += 1
-            if unit == 0x0A { starts.append(offset) }
-        }
-        lineStarts = starts
-        let digits = max(2, String(starts.count).count)
+    /// The lines of the text, as they are now.
+    func show(_ lines: SQLLineIndex) {
+        lineStarts = lines.lineStarts
+        let digits = max(2, String(lineStarts.count).count)
         let thickness = CGFloat(digits) * 7.5 + 18
         if abs(thickness - ruleThickness) > 0.5 { ruleThickness = thickness }
         needsDisplay = true
@@ -762,7 +702,7 @@ final class LineNumberRulerView: NSRulerView {
         let visible = textView.visibleRect
         let glyphRange = layoutManager.glyphRange(forBoundingRect: visible, in: container)
         let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        let length = (textView.string as NSString).length
+        let length = textView.textStorage?.length ?? 0
         var line = lineIndex(for: characterRange.location)
         while line < lineStarts.count {
             let start = lineStarts[line]
