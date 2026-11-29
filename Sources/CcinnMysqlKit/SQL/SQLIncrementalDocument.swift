@@ -37,7 +37,7 @@ public struct SQLIncrementalDocument: Sendable {
     }
 
     /// How much of the text an edit reads at once.
-    public static let readingPortion = 64_000
+    public static let readingPortion = 24_000
     /// Statements longer than this get marks inside.
     private static let markSpacing = 1_024
     /// What a token is never depends on units further behind its end (`--` needs a blank, `1e+` a digit), except for what

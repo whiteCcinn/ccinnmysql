@@ -24,7 +24,7 @@ final class SQLHighlighter {
 
     /// Follows an edit, which `text` has followed already (`nil`: it was read anew).
     func follow(_ edit: SQLTextEdit?) {
-        guard let edit, let changed = text.document?.lastRead else {
+        guard let edit, let changed = text.changedRange else {
             window = 0..<0
             stale = nil
             background = background.map { _ in 0..<Int.max }

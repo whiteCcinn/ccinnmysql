@@ -281,10 +281,15 @@ public struct SQLLineIndex: Sendable, Equatable {
     public private(set) var length: Int
 
     public init(_ text: String) {
-        self.init(units: text.utf16)
+        self.init(of: text.utf16)
     }
 
-    public init(units: some Sequence<UInt16>) {
+    /// Not generic, so that the app's calls are as fast as the Kit's.
+    public init(units: [UInt16]) {
+        self.init(of: units)
+    }
+
+    private init(of units: some Sequence<UInt16>) {
         var starts = [0]
         var offset = 0
         for unit in units {

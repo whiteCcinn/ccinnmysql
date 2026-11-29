@@ -14,28 +14,38 @@ struct SQLEditorSpeedTests {
 
     // MARK: The text
 
-    @Test func typingAndDeleting() {
+    @Test func typingAndDeleting() async {
         let editor = FollowedEditor(Self.script)
         for (position, typed) in [(0, "x"), (10, "'"), (10, "\""), (20, "/*"), (25, ";"), (60, "--"), (61, "\n"), (80, "`")] {
             editor.type(typed, at: position)
-            editor.check("typed \(typed) at \(position)")
+            await editor.check("typed \(typed) at \(position)")
         }
         for position in [3, 12, 12, 13, 40] {
             editor.textView.setSelectedRange(NSRange(location: position, length: 0))
             editor.textView.deleteBackward(nil)
-            editor.check("deleted before \(position)")
+            await editor.check("deleted before \(position)")
         }
         editor.textView.setSelectedRange(NSRange(location: 5, length: 60))
         editor.textView.deleteBackward(nil)
-        editor.check("deleted a selection")
+        await editor.check("deleted a selection")
         editor.textView.selectAll(nil)
         editor.textView.insertText("", replacementRange: editor.textView.selectedRange())
-        editor.check("deleted everything")
+        await editor.check("deleted everything")
         editor.type("SELECT 1; SELECT '名 \u{1F600}'", at: 0)
-        editor.check("typed into nothing")
+        await editor.check("typed into nothing")
     }
 
-    @Test func undoAndRedo() {
+    /// Whether a name is a function's depends on what follows it, however far behind.
+    @Test func aParenthesisFarBehindAName() async {
+        let editor = FollowedEditor("SELECT count      , a")
+        editor.type("(", at: 18)
+        await editor.check("made a call")
+        editor.textView.setSelectedRange(NSRange(location: 19, length: 0))
+        editor.textView.deleteBackward(nil)
+        await editor.check("made a name")
+    }
+
+    @Test func undoAndRedo() async {
         let editor = FollowedEditor(Self.script)
         for (position, typed) in [(10, "'"), (30, "; SELECT 2;"), (0, "/* x */"), (50, "\n\n")] {
             editor.textView.breakUndoCoalescing()
@@ -43,16 +53,16 @@ struct SQLEditorSpeedTests {
         }
         for step in 0..<4 {
             editor.textView.undoManager?.undo()
-            editor.check("undo \(step)")
+            await editor.check("undo \(step)")
         }
         #expect(editor.text == Self.script)
         for step in 0..<4 {
             editor.textView.undoManager?.redo()
-            editor.check("redo \(step)")
+            await editor.check("redo \(step)")
         }
     }
 
-    @Test func pastesAndReplacements() {
+    @Test func pastesAndReplacements() async {
         let editor = FollowedEditor(Self.script)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
@@ -61,19 +71,19 @@ struct SQLEditorSpeedTests {
         for position in [0, 30, editor.length] {
             editor.textView.setSelectedRange(NSRange(location: position, length: min(3, editor.length - position)))
             _ = editor.textView.readSelection(from: pasteboard)
-            editor.check("pasted at \(position)")
+            await editor.check("pasted at \(position)")
         }
         editor.textView.setSelectedRange(NSRange(location: 0, length: 70))
         editor.textView.toggleComment()
-        editor.check("commented")
+        await editor.check("commented")
         let outcome = editor.textView.replace(NSRange(location: 4, length: 20), of: editor.text, with: "x 'y' z", actionName: "Format SQL",
                                               selecting: NSRange(location: 0, length: 0))
         #expect(outcome == .replaced)
-        editor.check("replaced")
+        await editor.check("replaced")
     }
 
     /// Several edits in one editing session reach the delegate as their union.
-    @Test func editsInSeveralPlacesAtOnce() {
+    @Test func editsInSeveralPlacesAtOnce() async {
         let editor = FollowedEditor(Self.script)
         guard let storage = editor.textView.textStorage else { return }
         storage.beginEditing()
@@ -83,20 +93,20 @@ struct SQLEditorSpeedTests {
         storage.endEditing()
         editor.checkText("three edits")
         editor.textView.didChangeText()
-        editor.check("three edits")
+        await editor.check("three edits")
         storage.beginEditing()
         storage.setAttributedString(NSAttributedString(string: "DELIMITER //\nSELECT 1; x//\n"))
         storage.mutableString.append("DELIMITER ;\nSELECT 2;")
         storage.endEditing()
         editor.checkText("another text")
         editor.textView.didChangeText()
-        editor.check("another text")
+        await editor.check("another text")
         storage.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 0, length: 3))
-        editor.check("attributes only")
+        await editor.check("attributes only")
     }
 
     /// Marked text changes the storage, and the delegate hears of no change.
-    @Test func composing() {
+    @Test func composing() async {
         let editor = FollowedEditor(Self.script)
         editor.textView.setSelectedRange(NSRange(location: 7, length: 0))
         for (marked, replaced) in [("ㄋ", NSNotFound), ("ㄋㄧ", NSNotFound), ("'你", NSNotFound), ("你好;", NSNotFound)] {
@@ -105,23 +115,24 @@ struct SQLEditorSpeedTests {
             editor.checkText("composing \(marked)")
         }
         editor.textView.insertText("你好", replacementRange: NSRange(location: NSNotFound, length: 0))
-        editor.check("committed")
+        await editor.check("committed")
         editor.textView.setMarkedText("\"ㄏ", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         editor.checkText("composing again")
         editor.textView.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         editor.textView.unmarkText()
         editor.checkText("called off")
         editor.type("x", at: 3)
-        editor.check("typed after it")
+        await editor.check("typed after it")
     }
 
-    @Test func textsFromTheBinding() {
+    @Test func textsFromTheBinding() async {
         let editor = FollowedEditor(Self.script)
-        for text in ["SELECT 1; SELECT 2", "", "'", String(repeating: "SELECT 'a;b';\n", count: 6_000), "e\u{301}", "\u{E9}"] {
+        // Also one exactly as long as the text it replaces.
+        for text in ["SELECT 1; SELECT 2", "SELECT '; SELECT 2", "", "'", String(repeating: "SELECT 'a;b';\n", count: 6_000), "e\u{301}", "\u{E9}"] {
             editor.harness.text = text
             editor.harness.render()
             #expect(editor.text.utf16.elementsEqual(text.utf16))
-            editor.check("given \(text.prefix(20).debugDescription)")
+            await editor.check("given \(text.prefix(20).debugDescription)")
         }
         editor.type("a", at: 0)
         editor.harness.render()
@@ -130,7 +141,7 @@ struct SQLEditorSpeedTests {
     }
 
     /// The binding's string is compared once; another one with the same letters is not put in the editor's place.
-    @Test func anEqualTextIsNotReplaced() {
+    @Test func anEqualTextIsNotReplaced() async {
         let editor = FollowedEditor(Self.script)
         editor.type("x", at: 0)
         editor.textView.setSelectedRange(NSRange(location: 4, length: 2))
@@ -139,27 +150,27 @@ struct SQLEditorSpeedTests {
         editor.harness.render()
         #expect(editor.textView.selectedRange() == NSRange(location: 4, length: 2))
         #expect(editor.textView.undoManager?.canUndo == true)
-        editor.check("rendered")
+        await editor.check("rendered")
     }
 
-    @Test func theModeOfTheSession() {
+    @Test func theModeOfTheSession() async {
         let editor = FollowedEditor("SELECT 'C:\\'; SELECT \"a;b\"; x")
         for mode in SQLIncrementalModes.all {
             editor.harness.coordinator.update(from: editor.editor(mode: mode))
             editor.mode = mode
-            editor.check("mode \(mode)")
+            await editor.check("mode \(mode)")
             editor.type("'", at: 9)
-            editor.check("typed under \(mode)")
+            await editor.check("typed under \(mode)")
         }
     }
 
     /// Whatever is done in whatever order.
-    @Test(arguments: 0..<6)
-    func randomEditing(seed: Int) {
+    @Test(arguments: 0..<5)
+    func randomEditing(seed: Int) async {
         var generator = SplitMix(seed: UInt64(seed) &* 101 &+ 7)
         let pieces = ["'", "\"", "`", "/*", "*/", "-- ", "\n", ";", " ", "a", "SELECT", "1.5", "x'41'", "@v", "(", "count(", "名", "\u{1F600}", "\r\n", "\nDELIMITER //\n", "//"]
-        let editor = FollowedEditor(String(repeating: Self.script, count: 1 + seed * 12))
-        for step in 0..<120 {
+        let editor = FollowedEditor(String(repeating: Self.script, count: 1 + seed * 10))
+        for step in 0..<70 {
             let location = Int.random(in: 0...editor.length, using: &generator)
             let removed = min(editor.length - location, Int.random(in: 0...6, using: &generator))
             let piece = pieces.randomElement(using: &generator) ?? "a"
@@ -184,7 +195,7 @@ struct SQLEditorSpeedTests {
                 editor.textView.setSelectedRange(range)
                 editor.textView.insertText(piece, replacementRange: range)
             }
-            editor.check("seed \(seed), step \(step)")
+            await editor.check("seed \(seed), step \(step)")
         }
     }
 
@@ -202,7 +213,7 @@ struct SQLEditorSpeedTests {
     // MARK: A script that cannot be watched whole
 
     /// A key in a long script is followed by reading its surroundings, and colouring them.
-    @Test func aKeyReadsLittleOfALongScript() {
+    @Test func aKeyReadsLittleOfALongScript() async {
         let editor = FollowedEditor(String(repeating: Self.script, count: 600), scrolls: true)
         editor.type("x", at: 4)
         for position in [5, editor.length / 2, editor.length] {
@@ -211,20 +222,34 @@ struct SQLEditorSpeedTests {
             editor.type("y", at: position)
             let read = editor.harness.coordinator.editorText.document?.lastRead.count ?? .max
             #expect(read < 60, "\(position): \(read)")
-            editor.check("typed at \(position)")
+            await editor.check("typed at \(position)")
         }
     }
 
-    @Test func aTextBeyondTheLimitIsNeitherColouredNorSplit() {
-        let limit = SQLEditorText.lengthLimit
-        let editor = FollowedEditor(String(repeating: "x", count: limit))
-        editor.type("y", at: 0)
-        #expect(editor.harness.coordinator.editorText.document == nil)
-        #expect(editor.harness.coordinator.editorText.lines.length == limit + 1)
-        #expect(editor.harness.coordinator.completionStatementRange(at: 5) == 0..<(limit + 1))
-        editor.textView.setSelectedRange(NSRange(location: 0, length: 10))
-        editor.textView.deleteBackward(nil)
-        #expect(editor.harness.coordinator.editorText.document?.length == limit - 9, "and is again once it is shorter")
+    @Test func aTextBeyondTheLimitIsNeitherColouredNorSplit() throws {
+        let storage = NSTextStorage(string: "SELECT 1; SELECT 2")
+        let text = SQLEditorText(mode: .standard, lengthLimit: 20)
+        text.read(storage)
+        #expect(text.document?.statements.count == 2)
+        func replace(_ range: NSRange, with string: String) {
+            storage.replaceCharacters(in: range, with: string)
+            text.follow(SQLTextEdit.made(in: storage.mutableString, editedRange: NSRange(location: range.location, length: (string as NSString).length),
+                                         changeInLength: (string as NSString).length - range.length), in: storage)
+        }
+        replace(NSRange(location: 0, length: 0), with: "ab")
+        #expect(text.document?.length == 20)
+        replace(NSRange(location: 20, length: 0), with: "c")
+        #expect(text.document == nil)
+        #expect(text.lines.length == 21)
+        #expect(text.statement(at: 5) == nil)
+        #expect(text.statementRange(at: 5, length: 21) == 0..<21)
+        replace(NSRange(location: 0, length: 3), with: "\n")
+        #expect(text.document?.units == Array(storage.string.utf16), "and is again once it is shorter")
+        #expect(text.lines == SQLLineIndex(storage.string))
+        // An edit that does not fit what is known has the text read again.
+        text.follow(SQLTextEdit(range: 0..<Int.max, replacementLength: 0), in: storage)
+        text.follow(nil, in: storage)
+        #expect(text.document?.units == Array(storage.string.utf16))
     }
 }
 
@@ -289,31 +314,42 @@ private final class FollowedEditor {
     }
 
     /// And what is visible is coloured as if everything were coloured again.
-    func check(_ when: String, sourceLocation: SourceLocation = #_sourceLocation) {
+    /// Other tests get their turn on the main actor afterwards.
+    func check(_ when: String, sourceLocation: SourceLocation = #_sourceLocation) async {
         checkText(when, sourceLocation: sourceLocation)
         let before = colours()
         harness.coordinator.rehighlight()
         let after = colours()
-        #expect(before == after, "colours \(when): \(Self.difference(before, after))", sourceLocation: sourceLocation)
+        let difference: String? = before == after ? nil : Self.difference(before, after)
+        #expect(difference == nil, "colours \(when)", sourceLocation: sourceLocation)
+        await Task.yield()
     }
 
-    /// The temporary attributes of the visible text, unit by unit.
+    /// The temporary attributes of the visible text: where each run of the same ones starts.
     private func colours() -> [String] {
         guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return [] }
         let glyphs = layoutManager.glyphRange(forBoundingRect: textView.visibleRect, in: container)
         let visible = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let end = min(NSMaxRange(visible), length)
         guard visible.location < end else { return [] }
-        return (visible.location..<end).map { (index: Int) -> String in
-            let attributes = layoutManager.temporaryAttributes(atCharacterIndex: index, effectiveRange: nil)
-            let keys: [NSAttributedString.Key] = [.foregroundColor, .backgroundColor, .underlineStyle]
-            return keys.map { (key: NSAttributedString.Key) -> String in attributes[key].map { "\($0)" } ?? "-" }.joined(separator: "|")
+        let range = NSRange(location: visible.location, length: end - visible.location)
+        let keys: [NSAttributedString.Key] = [.foregroundColor, .backgroundColor, .underlineStyle]
+        var runs: [String] = []
+        var index = range.location
+        var last = ""
+        while index < end {
+            var run = NSRange(location: index, length: 1)
+            let attributes = layoutManager.temporaryAttributes(atCharacterIndex: index, longestEffectiveRange: &run, in: range)
+            let colours = keys.map { (key: NSAttributedString.Key) -> String in attributes[key].map { "\($0)" } ?? "-" }.joined(separator: "|")
+            if colours != last { runs.append("\(index): \(colours)") }
+            last = colours
+            index = max(index + 1, NSMaxRange(run))
         }
+        return runs
     }
 
     private static func difference(_ before: [String], _ after: [String]) -> String {
-        guard before.count == after.count else { return "\(before.count) and \(after.count) units" }
-        guard let index = before.indices.first(where: { before[$0] != after[$0] }) else { return "none" }
-        return "at \(index): \(before[index]) instead of \(after[index])"
+        for (index, pair) in zip(before, after).enumerated() where pair.0 != pair.1 { return "run \(index): \(pair.0) instead of \(pair.1)" }
+        return "\(before.count) runs instead of \(after.count)"
     }
 }

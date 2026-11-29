@@ -6,8 +6,7 @@ import CcinnMysqlKit
 @MainActor
 final class SQLEditorText {
     /// Longer texts are neither coloured nor split.
-    static let lengthLimit = 4_000_000
-
+    private let lengthLimit: Int
     /// `nil` for a text beyond `lengthLimit`.
     private(set) var document: SQLIncrementalDocument?
     private(set) var lines = SQLLineIndex(units: [])
@@ -18,8 +17,9 @@ final class SQLEditorText {
         }
     }
 
-    init(mode: SQLLexingMode) {
+    init(mode: SQLLexingMode, lengthLimit: Int = 4_000_000) {
         self.mode = mode
+        self.lengthLimit = lengthLimit
     }
 
     /// Reads the whole text.
@@ -27,7 +27,7 @@ final class SQLEditorText {
         let text = storage.mutableString
         let units = Self.units(of: text, NSRange(location: 0, length: text.length))
         lines = SQLLineIndex(units: units)
-        document = units.count <= Self.lengthLimit
+        document = units.count <= lengthLimit
             ? SQLIncrementalDocument(units: units, mode: mode, reading: SQLIncrementalDocument.readingPortion) : nil
     }
 
@@ -49,7 +49,7 @@ final class SQLEditorText {
     }
 
     private func followsLimit(_ edit: SQLTextEdit, _ length: Int) -> Bool {
-        length - edit.range.count + edit.replacementLength <= Self.lengthLimit
+        length - edit.range.count + edit.replacementLength <= lengthLimit
     }
 
     private static func units(of text: NSString, _ range: NSRange) -> [UInt16] {
@@ -69,6 +69,15 @@ final class SQLEditorText {
             guard let token = document.token(at: index) else { return }
             body(token, isFunctionName(token, at: index, in: document))
         }
+    }
+
+    /// The part of the text that the last edit may have changed the colours of. Whether a name is a function's depends on
+    /// the token after it, so the one before what was read again belongs to it.
+    var changedRange: Range<Int>? {
+        guard let read = document?.lastRead, let known = document?.readLength else { return nil }
+        guard read.lowerBound > 0, read.lowerBound <= known, let before = document?.tokenIndices(in: (read.lowerBound - 1)..<read.lowerBound).first,
+              let token = document?.token(at: before) else { return read }
+        return min(token.range.lowerBound, read.lowerBound)..<read.upperBound
     }
 
     private func isFunctionName(_ token: SQLToken, at index: Int, in document: SQLIncrementalDocument) -> Bool {
