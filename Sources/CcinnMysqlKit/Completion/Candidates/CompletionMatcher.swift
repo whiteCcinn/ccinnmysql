@@ -43,6 +43,11 @@ struct CompletionKeys: Sendable {
     private var letters: [UInt64] = []
     /// One number per label, to look its usage up by.
     private var hashes: [UInt64] = []
+    /// Labels longer than what is matched of them.
+    private var cut: Set<Int> = []
+
+    /// As much of a label as is matched: more than any name has (64 characters).
+    static let maxLabelBytes = 256
 
     var count: Int { ends.count }
 
@@ -56,10 +61,26 @@ struct CompletionKeys: Sendable {
 
     mutating func append(_ label: some StringProtocol) {
         let start = bytes.count
-        CompletionLetters.append(label, to: &bytes, startsWord: &startsWord)
+        if label.utf8.count > Self.maxLabelBytes {
+            CompletionLetters.append(Self.prefix(of: label), to: &bytes, startsWord: &startsWord)
+            cut.insert(ends.count)
+        } else {
+            CompletionLetters.append(label, to: &bytes, startsWord: &startsWord)
+        }
         ends.append(bytes.count)
         letters.append(CompletionLetters.mask(of: bytes[start...]))
         hashes.append(CompletionLetters.hash(of: bytes[start...]))
+    }
+
+    private static func prefix(of label: some StringProtocol) -> String {
+        var prefix = String.UnicodeScalarView()
+        var length = 0
+        for scalar in label.unicodeScalars {
+            length += UTF8.width(scalar)
+            guard length <= maxLabelBytes else { break }
+            prefix.append(scalar)
+        }
+        return String(prefix)
     }
 
     /// The same for equal labels, whatever their letter case.
@@ -75,7 +96,8 @@ struct CompletionKeys: Sendable {
         guard ends.indices.contains(index) else { return .none }
         guard needle.letters & ~letters[index] == 0 else { return .none }
         let start = index == 0 ? 0 : ends[index - 1]
-        return CompletionMatcher.match(bytes, startsWord, start..<ends[index], needle.bytes)
+        let match = CompletionMatcher.match(bytes, startsWord, start..<ends[index], needle.bytes)
+        return match == .whole && !cut.isEmpty && cut.contains(index) ? .prefix : match
     }
 }
 

@@ -19,6 +19,17 @@ struct CompletionDetailsTests {
 
     private static func snippets(_ text: String) -> [String] { CompletionCandidatesTests.snippets(text) }
 
+    @Test func longLabelsAreMatchedByTheirStart() {
+        let long = String(repeating: "ab", count: 4_000)
+        #expect(CompletionMatcher.match(long, CompletionNeedle("aba")) == .prefix)
+        #expect(CompletionMatcher.match(long + "_zz", CompletionNeedle("zz")) == .none)
+        #expect(CompletionMatcher.match(long, CompletionNeedle(String(repeating: "ab", count: 100))) == .prefix)
+        #expect(CompletionMatcher.match(long, CompletionNeedle(String(long.prefix(CompletionKeys.maxLabelBytes)))) == .prefix, "not all of it")
+        #expect(CompletionMatcher.matchedRanges(in: long, CompletionNeedle("bab")) == [1..<4])
+        let name = String(repeating: "é", count: 128)
+        #expect(CompletionMatcher.match(name, CompletionNeedle(name)) == .whole, "as long as any name")
+    }
+
     @Test func usageIsPreparedOncePerValue() {
         // The last value is kept process-wide, and other tests use theirs meanwhile: one of a few tries meets its own.
         let usage = CompletionUsage(counts: ["city": 3, "a name of this test": 1])
