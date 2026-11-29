@@ -160,7 +160,7 @@ extension CompletionPopupTests {
 
     private static let shop = SchemaSnapshot(
         currentDatabase: "shop", databases: ["shop"],
-        objectsByDatabase: ["shop": ["customers", "order_items", "orders"].map { SchemaSnapshot.ObjectEntry(name: $0, kind: .table) }])
+        objectsByDatabase: ["shop": ["customers", "order items", "order_items", "orders"].map { SchemaSnapshot.ObjectEntry(name: $0, kind: .table) }])
 
     /// An editor whose engine answers within the key event, with the caret at `|`.
     private func engineEditor(_ marked: String) -> EditorHarness {
@@ -192,15 +192,41 @@ extension CompletionPopupTests {
         }
     }
 
-    @Test func aQuotedNameThatRunsIntoAnotherOneListsNothing() {
-        for key in ["typed", "asked"] {
-            let harness = engineEditor("SELECT * FROM |orders o JOIN `customers` c")
-            harness.typeAtCaret("`cus")
-            if key == "asked" { harness.coordinator.forceCompletion() }
-            #expect(harness.panel == nil, "\(key): the name runs to the back-quote of customers")
-            harness.press(#selector(NSResponder.insertTab(_:)))
-            #expect(harness.textView.string.hasSuffix("orders o JOIN `customers` c"))
-        }
+    /// What Tab makes of `typed` at `|` in `marked`; `nil` when no list is open.
+    private func accepting(_ typed: String, at marked: String) -> String? {
+        let harness = engineEditor(marked)
+        harness.typeAtCaret(typed)
+        guard harness.panel != nil else { return nil }
+        harness.press(#selector(NSResponder.insertTab(_:)))
+        return harness.textView.string
+    }
+
+    // The engine takes a quote without a closing one for an open name: only the letters typed are replaced.
+    @Test func anOpenQuotedNameReplacesItsLettersOnlyWhateverFollowsOnItsLine() {
+        #expect(accepting("`cus", at: "SELECT * FROM |orders o JOIN `customers` c") == "SELECT * FROM `customers` o JOIN `customers` c")
+        #expect(accepting("`cus", at: "SELECT * FROM |orders o JOIN `customers` c JOIN `orders` x")
+            == "SELECT * FROM `customers` o JOIN `customers` c JOIN `orders` x")
+        #expect(accepting("ord", at: "SELECT * FROM `| WHERE id = 1 AND `city` = 2") == "SELECT * FROM `orders` WHERE id = 1 AND `city` = 2")
+        #expect(accepting("`cus", at: "SELECT '`' FROM |orders o JOIN `customers` c") == "SELECT '`' FROM `customers` o JOIN `customers` c")
+    }
+
+    // A quote in a string or a comment is no quote of a name: a closed name is replaced up to its own.
+    @Test func aQuoteInAStringLeavesAClosedNameAlone() {
+        #expect(accepting("`ord", at: "SELECT * FROM | o WHERE a = '`'") == "SELECT * FROM `orders` o WHERE a = '`'")
+        #expect(accepting("rd", at: "SELECT * FROM `o|x` o WHERE a = '`'") == "SELECT * FROM `orders` o WHERE a = '`'")
+        #expect(accepting("ord", at: "SELECT * FROM `|` o JOIN `customers c") == "SELECT * FROM `orders` o JOIN `customers c")
+        #expect(accepting("order i", at: "SELECT * FROM `|` o WHERE a = '`' AND b = '`'") == "SELECT * FROM `order items` o WHERE a = '`' AND b = '`'")
+    }
+
+    // Where the range the engine found would leave the name's closing quote behind, or take the text up to a quote that
+    // is in a string or a comment, nothing is listed.
+    @Test(arguments: [("`order i", "SELECT * FROM | o WHERE a = '`'"), ("`order i", "SELECT * FROM | o -- it`s"),
+                      ("`order i", "SELECT * FROM | o JOIN `customers c"), ("order item", "SELECT * FROM `|x wide` o WHERE a = '`'"),
+                      ("r", "SELECT * FROM `o|der items` o WHERE a = '`'"), ("`or", "SELECT * FROM |orders o WHERE a = '`'"),
+                      ("`or", "SELECT * FROM |orders o WHERE a = 1 -- it`s")])
+    func aQuotedNameWhoseEndIsInDoubtListsNothing(_ typed: String, _ marked: String) {
+        let result = accepting(typed, at: marked)
+        #expect(result == nil)
     }
 
     @Test func aQuotedNameWithoutAClosingQuoteOnItsLineReplacesItsLettersOnly() {
@@ -215,7 +241,7 @@ extension CompletionPopupTests {
         let paired = engineEditor("SELECT * FROM | o JOIN `customers` c")
         paired.typeAtCaret("`")
         #expect(paired.textView.string == "SELECT * FROM `` o JOIN `customers` c")
-        paired.typeAtCaret("order_")
+        paired.typeAtCaret("order_i")
         #expect(paired.listedLabels == ["order_items"])
         paired.press(#selector(NSResponder.insertTab(_:)))
         #expect(paired.textView.string == "SELECT * FROM `order_items` o JOIN `customers` c")

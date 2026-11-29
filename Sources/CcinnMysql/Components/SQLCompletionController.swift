@@ -446,7 +446,7 @@ final class SQLCompletionController: SQLTextInputObserver {
     /// Shows the active list, or hides the panel (keeping the list) when there is nothing worth showing.
     private func present(keepingSelection: Bool = false) {
         guard let active = activeCompletion, let textView, !active.result.items.isEmpty, !isTypedInFull(active.result, in: textView),
-              !runsIntoAnotherName(active.result, in: textView), let selection = initialSelection(of: active) else { return hidePanel() }
+              !isQuotedNameInDoubt(active.result, in: textView), let selection = initialSelection(of: active) else { return hidePanel() }
         list.update(items: active.result.items, prefix: active.result.prefix, selecting: selection, keepingSelection: keepingSelection)
         showPanel(at: active.result.replacementRange.lowerBound, of: textView)
     }
@@ -470,22 +470,10 @@ final class SQLCompletionController: SQLTextInputObserver {
         return only.insertText.caseInsensitiveCompare(name) == .orderedSame
     }
 
-    /// The quoted name has no closing quote of its own: it ends at the opening quote of a later name on its line, and an
-    /// item would replace everything up to there. Told by the quotes after the caret: the closing one and pairs make an
-    /// odd number.
-    private func runsIntoAnotherName(_ result: CompletionResult, in textView: SQLTextView) -> Bool {
-        guard result.isQuoted, let text = textView.textStorage?.mutableString, result.replacementRange.lowerBound >= 0,
-              result.replacementRange.lowerBound < text.length else { return false }
-        let quote = text.character(at: result.replacementRange.lowerBound)
-        var quotes = 0
-        var index = max(0, textView.selectedRange().location)
-        while index < text.length {
-            let unit = text.character(at: index)
-            if unit == 0x0A || unit == 0x0D { break }
-            if unit == quote { quotes += 1 }
-            index += 1
-        }
-        return quotes > 0 && quotes.isMultiple(of: 2)
+    /// An item replaces the name at the cursor and nothing else: no list where its end is not certain.
+    private func isQuotedNameInDoubt(_ result: CompletionResult, in textView: SQLTextView) -> Bool {
+        guard result.isQuoted, let text = textView.textStorage?.mutableString else { return false }
+        return QuotedNameEnd.isInDoubt(result.replacementRange, cursor: textView.selectedRange().location, in: text)
     }
 
     private func showPanel(at location: Int, of textView: SQLTextView) {
