@@ -81,8 +81,7 @@ struct CandidateCollector {
         var part = CompletionPart(CompletionSegment(items.map { CompletionCandidate($0) }))
         part.isExtra = isExtra
         part.finish = { [letterCase] (item: CompletionItem, typed: String) -> CompletionItem in
-            guard letterCase.keywords.isLower(typed: typed) else { return item }
-            return item.with(label: item.label.lowercased(), insertText: item.insertText.lowercased())
+            item.with(label: letterCase.keyword(item.label, typed: typed), insertText: letterCase.keyword(item.insertText, typed: typed))
         }
         return part
     }

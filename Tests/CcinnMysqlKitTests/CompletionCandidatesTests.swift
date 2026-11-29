@@ -113,17 +113,67 @@ struct CompletionCandidatesTests {
         ("SELECT * FROM t WHERE x = true|", "TRUE"), ("SELECT * FROM t WHERE x IN (1, null|)", "NULL"),
         ("SELECT case| FROM t", "CASE"), ("SELECT * FROM t WHERE x IN (SELECT x FROM t) or|", "OR"),
         ("SELECT * FROM t ORDER BY x desc|", "DESC"), ("INSERT INTO t (x) VALUES (default|)", "DEFAULT"),
-        ("INSERT INTO t (x) VALUES (null|)", "NULL"), ("select * from t where x = null|", "null"),
+        ("INSERT INTO t (x) VALUES (null|)", "NULL"), ("select * from t where x = null|", "NULL"),
     ]
 
     @Test func aWordOfTheGrammarTypedInFullComesFirst() {
         for (text, expected) in Self.typedInFull {
             let first = Self.complete(text, schema: Self.wordy).items.first
-            #expect(first?.label == expected && first?.kind == .keyword, "\(text): \(String(describing: first?.label))")
+            #expect(first?.label.uppercased() == expected && first?.kind == .keyword, "\(text): \(String(describing: first?.label))")
         }
         #expect(Self.labels("UPDATE t SET x = nul|", schema: Self.wordy).first == "nullable", "until it is typed in full")
-        #expect(Self.labels("UPDATE t SET x = null|", schema: Self.wordy).prefix(2) == ["NULL", "nullable"], "the longer name comes next")
+        #expect(Self.labels("UPDATE t SET x = null|", schema: Self.wordy).prefix(2) == ["null", "nullable"], "the longer name comes next")
         #expect(Self.labels("UPDATE t SET x = nulla|", schema: Self.wordy) == ["nullable"])
+    }
+
+    /// Upper-case statements with lower-case words, the reverse, and letters of both.
+    static let keywordsTypedInFull = [
+        ("UPDATE t SET x = null|", "null"), ("SELECT * FROM t WHERE x = true|", "true"), ("SELECT * FROM t ORDER BY x desc|", "desc"),
+        ("SELECT * FROM t WHERE x IN (select|", "select"), ("update t set x = NULL|", "NULL"), ("select * from t where x = TRUE|", "TRUE"),
+        ("select * from t order by x DESC|", "DESC"), ("select * from t where x in (SELECT|", "SELECT"), ("UPDATE t SET x = Null|", "Null"),
+        ("select * from t where x in (Select|", "Select"), ("select|", "select"), ("SELECT|", "SELECT"), ("SeLeCt|", "SeLeCt"),
+    ]
+
+    @Test func aKeywordTypedInFullKeepsItsLettersUnderFollowStatement() {
+        for (text, typed) in Self.keywordsTypedInFull {
+            let item = Self.complete(text, schema: Self.wordy).items.first
+            #expect(item?.kind == .keyword && item?.label == typed && item?.insertText == typed, "\(text): \(String(describing: item?.insertText))")
+        }
+        #expect(Self.complete("SELECT * FROM t WHERE x IN (select|", schema: Self.wordy).items.first?.trailingSpace == true)
+        #expect(Self.complete("UPDATE t SET x = null|", schema: Self.wordy).items.first?.matchedRanges == [0..<4])
+    }
+
+    @Test func aChosenLetterCaseAppliesToKeywordsTypedInFull() {
+        for (text, typed) in Self.keywordsTypedInFull {
+            let upper = Self.complete(text, schema: Self.wordy, options: CompletionOptions(keywordCase: .upper)).items.first
+            #expect(upper?.label == typed.uppercased() && upper?.insertText == typed.uppercased(), "\(text)")
+            let lower = Self.complete(text, schema: Self.wordy, options: CompletionOptions(keywordCase: .lower)).items.first
+            #expect(lower?.label == typed.lowercased() && lower?.insertText == typed.lowercased(), "\(text)")
+        }
+    }
+
+    @Test func aKeywordTypedInPartAndAFunctionFollowTheStatement() {
+        #expect(Self.item("UPDATE t SET x = nul|", "NULL", schema: Self.wordy)?.insertText == "NULL")
+        #expect(Self.item("update t set x = NUL|", "null", schema: Self.wordy)?.insertText == "null")
+        #expect(Self.item("SELECT * FROM t order|", "ORDER BY", schema: Self.wordy)?.insertText == "ORDER BY", "a word of a phrase is not all of it")
+        #expect(Self.item("SELECT count| FROM t", "COUNT", schema: Self.wordy)?.insertText == "COUNT()")
+        #expect(Self.item("select COUNT| from t", "count", schema: Self.wordy)?.insertText == "count()")
+        #expect(Self.item("CREATE TABLE a (b int|", "int")?.insertText == "int", "a type typed in full as well")
+        let kelvin = Self.complete("SELECT * FROM t WHERE x LI\u{212A}E|", schema: Self.wordy).items.first { $0.kind == .keyword }
+        #expect(kelvin?.insertText == "LIKE", "a letter that only lower-cases to one of the keyword's")
+        #expect(Self.item("UPDATE t SET x = nu|ll", "NULL", schema: Self.wordy)?.insertText == "NULL", "only what stands before the cursor is typed")
+    }
+
+    @Test func narrowingFollowsTheLettersTyped() throws {
+        let start = "UPDATE t SET x = "
+        let opened = Self.complete(start + "|", schema: Self.wordy)
+        func keyword(_ typed: String) throws -> String? {
+            let text = (start + typed) as NSString
+            return try #require(opened.narrowed(in: text, cursor: text.length)).items.first { $0.kind == .keyword }?.insertText
+        }
+        for (typed, expected) in [("nul", "NULL"), ("null", "null"), ("nul", "NULL"), ("NULL", "NULL"), ("Null", "Null")] {
+            #expect(try keyword(typed) == expected, "\(typed)")
+        }
     }
 
     @Test func aColumnBeatsTheKeywordOrFunctionOfItsName() {
@@ -142,7 +192,7 @@ struct CompletionCandidatesTests {
             return try #require(opened.narrowed(in: text, cursor: text.length)).items.first?.label
         }
         // Letter by letter, one too many, then Backspace.
-        for (typed, expected) in [("n", "nullable"), ("nu", "nullable"), ("nul", "nullable"), ("null", "NULL"), ("nulla", "nullable"), ("null", "NULL"), ("nul", "nullable")] {
+        for (typed, expected) in [("n", "nullable"), ("nu", "nullable"), ("nul", "nullable"), ("null", "null"), ("nulla", "nullable"), ("null", "null"), ("nul", "nullable")] {
             #expect(try first(typed) == expected, "\(typed)")
         }
         #expect(try first("DATE") == "date", "the column, as before")
@@ -159,15 +209,15 @@ struct CompletionCandidatesTests {
     @Test func aWordTypedInFullIsNotReplacedByTheValueOfThatName() {
         let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop"], objectsByDatabase: ["shop": CompletionFixture.objects(.table, "t")],
                                     columnsByTable: [TableKey(database: "shop", table: "t"): [CompletionFixture.column("flag", "enum('true','paid')")]])
-        #expect(Self.labels("SELECT * FROM t WHERE flag = true|", schema: schema).first == "TRUE")
+        #expect(Self.labels("SELECT * FROM t WHERE flag = true|", schema: schema).first == "true")
         #expect(Self.labels("SELECT * FROM t WHERE flag = tru|", schema: schema).first == "'true'")
         #expect(Self.labels("SELECT * FROM t WHERE flag = paid|", schema: schema).first == "'paid'", "nothing else is meant")
     }
 
     @Test func columnsOfTablesNotInTheStatementDoNotReplaceWords() {
-        #expect(Self.labels("SELECT case|", schema: Self.wordy).first == "CASE")
+        #expect(Self.labels("SELECT case|", schema: Self.wordy).first == "case")
         #expect(Self.labels("SELECT count|", schema: Self.wordy).prefix(2) == ["COUNT", "count"], "the column is still listed")
-        #expect(Self.labels("SELECT distinct|", schema: Self.wordy).first == "DISTINCT")
+        #expect(Self.labels("SELECT distinct|", schema: Self.wordy).first == "distinct")
         #expect(Self.labels("SELECT quantity|", schema: Self.wordy).first == "quantity")
     }
 
@@ -181,7 +231,7 @@ struct CompletionCandidatesTests {
         #expect(labels("SELECT note|").prefix(2) == ["note", "note_text"], "also before there is a FROM")
         #expect(labels("SELECT no|").first == "note_text", "until it is typed in full")
         #expect(labels("SELECT note| FROM t").prefix(2) == ["note", "note_text"])
-        #expect(labels("UPDATE t SET note = null|").prefix(2) == ["NULL", "nullable"])
+        #expect(labels("UPDATE t SET note = null|").prefix(2) == ["null", "nullable"])
         #expect(labels("SELECT * FROM t|").prefix(2) == ["t", "t_log"])
     }
 
@@ -190,7 +240,7 @@ struct CompletionCandidatesTests {
         #expect(Self.labels("SELECT * FROM t|", schema: Self.wordy, invocation: 2).first == "t")
         let order = Self.complete("SELECT * FROM t WHERE order|", schema: Self.wordy, invocation: 2).items
         #expect(order.first?.label == "order_no", "ORDER is no operand, however much was asked for")
-        #expect(order.contains { $0.label == "ORDER" && $0.kind == .keyword })
+        #expect(order.contains { $0.label == "order" && $0.kind == .keyword })
         #expect(Self.labels("SELECT * FROM t WHERE or|", schema: Self.wordy, invocation: 2).first == "or_else")
         #expect(Self.labels("SELECT * FROM t WHERE or|", schema: Self.wordy).contains("OR") == false)
         let status = Self.complete("SELECT * FROM orders WHERE sum|", invocation: 2).items

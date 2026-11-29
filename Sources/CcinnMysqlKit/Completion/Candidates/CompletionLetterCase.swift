@@ -18,8 +18,11 @@ struct CompletionLetterCase: Sendable, Equatable {
 
     let keywords: Style
     let functions: Style
+    /// Nobody chose a letter case: a keyword typed in full stays as it was typed.
+    private let keepsTyped: Bool
 
     init(of context: CompletionContext) {
+        keepsTyped = context.options.keywordCase == .followStatement
         switch context.options.keywordCase {
         case .upper: (keywords, functions) = (.upper, .upper)
         case .lower: (keywords, functions) = (.lower, .lower)
@@ -30,8 +33,16 @@ struct CompletionLetterCase: Sendable, Equatable {
         }
     }
 
-    /// A keyword or phrase as the statement writes keywords, `typed` so far.
-    func keyword(_ phrase: String, typed: String = "") -> String { keywords.isLower(typed: typed) ? phrase.lowercased() : phrase }
+    /// An upper-case keyword or phrase as the statement writes keywords, `typed` so far.
+    func keyword(_ phrase: String, typed: String = "") -> String {
+        if keepsTyped, Self.isWhole(typed, phrase) { return typed }
+        return keywords.isLower(typed: typed) ? phrase.lowercased() : phrase
+    }
+
+    /// Keywords are ASCII: what only lower-cases to one (`K`, the Kelvin sign) has more bytes.
+    private static func isWhole(_ typed: String, _ phrase: String) -> Bool {
+        typed.utf8.count == phrase.utf8.count && typed.lowercased() == phrase.lowercased()
+    }
 
     /// Only reserved words tell: `status` or `date` may be a column.
     private static func lastKeyword(before cursor: Int, in context: CompletionContext) -> Style {
