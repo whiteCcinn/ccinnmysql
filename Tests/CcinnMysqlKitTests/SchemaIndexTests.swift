@@ -69,6 +69,58 @@ struct SchemaIndexTests {
         #expect(index.columnDirectory(columns).entries.map(\.table) == ["t2"])
     }
 
+    @Test func preparedColumnsAreTakenAsTheyAre() throws {
+        let index = SchemaIndex(database: "Shop", objects: Self.objects)
+        let orders = TableKey(database: "shop", table: "orders")
+        let columns = [orders: [Self.column("id")], TableKey(database: "shop", table: "gone"): [Self.column("x")],
+                       TableKey(database: "ads", table: "t2"): [Self.column("y")]]
+        index.prepareColumns(columns)
+        let prepared = try #require(index.preparedColumns(ofLowercased: "orders"))
+        #expect(index.preparedColumns(ofLowercased: "gone") == nil, "no such table")
+        #expect(index.preparedColumns(ofLowercased: "t2") == nil, "another database's")
+        let directory = index.columnDirectory(columns)
+        #expect(directory.entries.map(\.table) == ["orders"])
+        #expect(directory.entries[0].columns === prepared)
+        #expect(index.columnDirectory([:]).entries.isEmpty, "preparing offers nothing by itself")
+        let changed = index.columnDirectory([orders: [Self.column("id"), Self.column("city")]])
+        #expect(changed.entries[0].columns.items.map(\.label) == ["id", "city"], "what was prepared is not believed")
+        index.prepareColumns([orders: [Self.column("id"), Self.column("city")]])
+        #expect(index.preparedColumns(ofLowercased: "orders") === changed.entries[0].columns, "nothing is prepared twice")
+    }
+
+    @Test func preparingChangesNoList() {
+        let columns = [TableKey(database: "shop", table: "orders"): [Self.column("city"), Self.column("order")],
+                       TableKey(database: "shop", table: "v_paid"): [Self.column("city")]]
+        func items(preparing: Bool) -> [CompletionItem] {
+            let index = SchemaIndex(database: "shop", objects: Self.objects)
+            if preparing { index.prepareColumns(columns) }
+            let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop"], indexes: ["shop": index], columnsByTable: columns, relationshipsByTable: [:])
+            return CompletionEngine.complete(text: "SELECT ci", cursor: 9, schema: schema).items
+        }
+        #expect(items(preparing: true) == items(preparing: false))
+        #expect(items(preparing: true).prefix(2).map(\.detail) == ["int · orders", "int · v_paid"])
+    }
+
+    @Test func columnsMayBePreparedWhileListsAreMade() async {
+        let names = (0..<60).map { "t\($0)" }
+        let index = SchemaIndex(database: "shop", objects: names.map { .init(name: $0, kind: .table) })
+        let columns = Dictionary(uniqueKeysWithValues: names.map { (TableKey(database: "shop", table: $0), [Self.column("id_of_\($0)")]) })
+        let counts: [Int] = await withTaskGroup(of: Int.self) { group in
+            for round in 0..<40 {
+                group.addTask {
+                    if round.isMultiple(of: 2) {
+                        index.prepareColumns(columns.filter { _, _ in true })
+                        return 60
+                    }
+                    return index.columnDirectory(columns).entries.count
+                }
+            }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(counts.allSatisfy { $0 == 60 })
+        #expect(index.columnDirectory(columns).entries.map(\.table) == names, "in natural order")
+    }
+
     @Test func aDirectoryIsBounded() {
         let names = (0..<300).map { "t\($0)" }
         let index = SchemaIndex(database: "shop", objects: names.map { .init(name: $0, kind: .table) })
