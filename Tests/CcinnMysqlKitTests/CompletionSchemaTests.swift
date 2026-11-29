@@ -42,6 +42,23 @@ struct CompletionSchemaTests {
         }
     }
 
+    // Run from another database: the one created, altered or dropped is what changed.
+    @Test func databaseDdlNamesItsDatabase() {
+        for sql in ["CREATE DATABASE zoo", "CREATE DATABASE IF NOT EXISTS `zoo` CHARACTER SET utf8mb4", "DROP DATABASE zoo", "drop schema if exists zoo",
+                    "ALTER DATABASE zoo CHARACTER SET utf8mb4", "ALTER SCHEMA `zoo` READ ONLY = 1"] {
+            #expect(SchemaChange(sql: sql, currentDatabase: "shop").databases.contains("zoo"), "\(sql)")
+        }
+        #expect(SchemaChange(sql: "CREATE DATABASE", currentDatabase: "shop").databases == ["shop"])
+    }
+
+    @Test func onlyADroppedDatabaseIsGone() {
+        #expect(SchemaChange(sql: "DROP DATABASE IF EXISTS `my zoo`", currentDatabase: "shop").droppedDatabase == "my zoo")
+        #expect(SchemaChange(sql: "/* x */ DROP SCHEMA zoo", currentDatabase: nil).droppedDatabase == "zoo")
+        for sql in ["CREATE DATABASE zoo", "DROP TABLE zoo", "DROP DATABASE", "ALTER DATABASE zoo CHARACTER SET utf8mb4", "DROP VIEW schema_log"] {
+            #expect(SchemaChange(sql: sql, currentDatabase: "shop").droppedDatabase == nil, "\(sql)")
+        }
+    }
+
     @Test func cachedSchemaAgesAndFailedLoadsBackOff() {
         let now = Date()
         #expect(!SchemaCachePolicy.isStale(loadedAt: now.addingTimeInterval(-60), now: now))

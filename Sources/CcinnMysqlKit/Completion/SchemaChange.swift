@@ -9,15 +9,47 @@ public struct SchemaChange: Sendable, Equatable {
     public let tables: Set<TableKey>
     /// `CREATE`/`DROP DATABASE` (or `SCHEMA`): the list of databases changed.
     public let changesDatabaseList: Bool
+    /// `DROP DATABASE`: the database that is gone.
+    public let droppedDatabase: String?
 
     public init(sql: String, currentDatabase: String?) {
         let lexer = SQLLexer(sql)
         let tokens = lexer.tokens().filter { $0.kind != .comment }
-        let leading = tokens.prefix(2).map { $0.kind == .keyword ? lexer.text(of: $0).uppercased() : "" }
-        changesDatabaseList = leading.count == 2 && ["CREATE", "DROP"].contains(leading[0]) && ["DATABASE", "SCHEMA"].contains(leading[1])
+        let database = DatabaseStatement(tokens: tokens, lexer: lexer)
+        changesDatabaseList = database.map { $0.verb != .alter } ?? false
+        droppedDatabase = database?.verb == .drop ? database?.name : nil
         let mentioned = SQLMentionedNames(tokens: tokens, lexer: lexer, currentDatabase: currentDatabase)
-        databases = mentioned.databases
+        databases = mentioned.databases.union([database?.name].compactMap { $0 })
         tables = mentioned.tables
+    }
+}
+
+/// `CREATE`, `ALTER` or `DROP` `DATABASE` (`SCHEMA`), and the database it names, if it does.
+private struct DatabaseStatement {
+    enum Verb { case create, alter, drop }
+
+    let verb: Verb
+    let name: String?
+
+    /// From a statement's tokens without its comments; `nil` for any other statement.
+    init?(tokens: [SQLToken], lexer: SQLLexer) {
+        func word(_ index: Int) -> String {
+            guard index < tokens.count, tokens[index].kind == .keyword || tokens[index].kind == .identifier else { return "" }
+            return lexer.text(of: tokens[index]).uppercased()
+        }
+        switch word(0) {
+        case "CREATE": verb = .create
+        case "ALTER": verb = .alter
+        case "DROP": verb = .drop
+        default: return nil
+        }
+        guard ["DATABASE", "SCHEMA"].contains(word(1)) else { return nil }
+        var index = 2
+        if word(index) == "IF" {
+            index += 1
+            while ["NOT", "EXISTS"].contains(word(index)) { index += 1 }
+        }
+        name = index < tokens.count && SQLMentionedNames.isName(tokens[index], lexer) ? lexer.identifierValue(of: tokens[index]) : nil
     }
 }
 

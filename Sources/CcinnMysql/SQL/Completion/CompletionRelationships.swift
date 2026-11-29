@@ -117,13 +117,13 @@ final class CompletionRelationships {
 
     /// Forgets databases not in `databases`.
     func keep(databases: Set<String>) {
-        let gone = Set(declared.keys).union(known.keys).subtracting(databases)
-        guard !gone.isEmpty else { return }
-        for database in gone {
-            declared[database] = nil
-            known[database] = nil
-        }
-        merge()
+        for database in Set(declared.keys).union(known.keys).subtracting(databases) { forget(database) }
+    }
+
+    func forget(_ database: String) {
+        let hadDeclared = declared.removeValue(forKey: database) != nil
+        let hadKnown = known.removeValue(forKey: database) != nil
+        if hadDeclared || hadKnown { merge() }
     }
 
     func stop() {

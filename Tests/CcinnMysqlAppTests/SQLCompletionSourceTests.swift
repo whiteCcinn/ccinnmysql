@@ -107,6 +107,17 @@ struct SQLCompletionSourceTests {
         #expect(deliveries.labels.last?.contains("leads") == true)
     }
 
+    @Test func aRequestLooksAfterTheListsItNames() async {
+        let harness = harness()
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        harness.list(["leads", "added_elsewhere"], in: "crm")
+        harness.now += SchemaCachePolicy.maxAge + 100
+        let deliveries = Deliveries()
+        _ = ask("SELECT * FROM crm.", harness, deliveries)
+        #expect(await harness.eventually { harness.store.snapshot(currentDatabase: "shop").object(named: "added_elsewhere", in: "crm") != nil })
+    }
+
     // `FROM orders` was just accepted: its columns are on the way before a column position is reached.
     @Test func anAcceptedTableIsPrefetched() async {
         let harness = harness()

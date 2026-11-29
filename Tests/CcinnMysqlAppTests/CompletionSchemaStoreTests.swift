@@ -298,6 +298,50 @@ struct CompletionSchemaChangeTests {
         #expect(await harness.eventually { harness.store.snapshot(currentDatabase: "shop").relationshipsByTable.isEmpty })
     }
 
+    @Test func listsOfOtherDatabasesInUseReloadToo() async {
+        for text in ["SELECT * FROM crm.", "SELECT * FROM crm.leads l WHERE l.", "SELECT * FROM `CRM`.le"] {
+            let harness = harness()
+            harness.list(["leads"], in: "crm")
+            harness.publish("crm")
+            harness.store.requested(in: "shop", text: text)
+            await harness.settle()
+            #expect(harness.listLoads.isEmpty, "nothing is old yet")
+            harness.list(["leads", "added_elsewhere"], in: "crm")
+            harness.now += SchemaCachePolicy.maxAge + 100
+            harness.store.requested(in: "shop", text: text)
+            #expect(await harness.eventually { harness.store.snapshot(currentDatabase: "shop").object(named: "added_elsewhere", in: "crm") != nil }, "\(text)")
+        }
+    }
+
+    @Test func listsOfDatabasesNotInUseDoNotReload() async {
+        let harness = harness()
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        harness.now += SchemaCachePolicy.maxAge + 100
+        harness.store.requested(in: "shop", text: "SELECT crm FROM orders")
+        #expect(await harness.eventually { harness.listLoads == ["shop"] })
+        await harness.settle()
+        #expect(harness.listLoads == ["shop"])
+    }
+
+    @Test func aDroppedDatabaseIsForgottenAtOnce() async {
+        await server.set("leads", [column("id")], in: "crm")
+        let harness = harness()
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        await harness.store.load(columns: [key("leads", in: "crm"), key("orders")], databases: []).value
+        harness.store.schemaDidChange(change("DROP DATABASE crm"))
+        let snapshot = harness.store.snapshot(currentDatabase: "shop")
+        #expect(snapshot.objects(in: "crm") == nil)
+        #expect(snapshot.columns(database: "crm", table: "leads") == nil)
+        #expect(snapshot.columns(database: "shop", table: "orders") != nil)
+        // Created again by the next statement: its list is what the server says now.
+        harness.store.schemaDidChange(change("CREATE DATABASE crm"))
+        harness.list([], in: "crm")
+        harness.publish("crm")
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "crm")?.isEmpty == true)
+    }
+
     @Test func refreshLoadsEverythingAgain() async {
         let harness = harness()
         await harness.store.load(columns: [key("orders"), key("gone")], databases: []).value

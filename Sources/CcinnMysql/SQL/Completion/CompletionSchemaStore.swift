@@ -17,8 +17,8 @@ final class CompletionSchemaStore {
     private static let staleCheckInterval: TimeInterval = 30
     /// Pause between background queries on servers that open table files for them.
     private static let tableFilePause = Duration.milliseconds(50)
-    /// UTF-16 units of the editor's text read for the tables to load first.
-    private nonisolated static let maxFocusText = 500_000
+    /// UTF-16 units read for the names in a text: the editor's, whose tables load first, or a request's.
+    private nonisolated static let maxMentionText = 500_000
 
     private struct LoadedList {
         let id: UInt64
@@ -317,23 +317,33 @@ final class CompletionSchemaStore {
 
     // MARK: Freshness
 
-    /// A request was made in `currentDatabase`: looks after schema that got old. Cheap.
-    func requested(in currentDatabase: String?, databases used: [String] = []) {
+    /// A request was made in `currentDatabase`, for `text`: looks after schema that got old. Cheap.
+    func requested(in currentDatabase: String?, text: String = "") {
         guard !isStopped else { return }
         if let focused { relationships.refreshKnown(focused) }
         let moment = now()
         let checksAge = moment.timeIntervalSince(lastStaleCheck) > Self.staleCheckInterval
         if checksAge {
             lastStaleCheck = moment
-            var inUse = Set(used.compactMap(listedDatabase))
-            if let current = currentDatabase.flatMap(listedDatabase) { inUse.insert(current) }
-            for database in inUse {
-                guard let list = lists[database], SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment),
-                      SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: moment) else { continue }
-                Task { [weak self] in await self?.loadObjectList(database, true) }
-            }
+            reloadOldLists(in: currentDatabase, using: text)
         }
         resumeBackground(checksAge: checksAge)
+    }
+
+    /// Old lists of the databases the request's text uses, the current one included.
+    private func reloadOldLists(in currentDatabase: String?, using text: String) {
+        let moment = now()
+        let old = lists.filter { (database: String, list: LoadedList) -> Bool in
+            SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment) && SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: moment)
+        }
+        guard !old.isEmpty else { return }
+        Task { [weak self] in
+            let mentioned = await Task.detached(priority: .utility) {
+                SQLMentionedNames(sql: text, currentDatabase: currentDatabase, maxLength: Self.maxMentionText).databases
+            }.value
+            let inUse = Set(mentioned.map { $0.lowercased() })
+            for database in old.keys.sorted() where inUse.contains(database.lowercased()) { await self?.loadObjectList(database, true) }
+        }
     }
 
     /// After DDL: the columns of the tables it names are dropped (loads in flight included) and the foreign keys of its
@@ -342,11 +352,24 @@ final class CompletionSchemaStore {
         guard !isStopped else { return }
         cachedSnapshot = nil
         for key in change.tables { columnLoads[key] = nil }
+        if let dropped = change.droppedDatabase.flatMap(listedDatabase) { forget(dropped) }
         if columns.invalidate(change.tables) { schemaChanged() }
         for database in Set(change.databases.compactMap(listedDatabase)) {
             backgroundFailures[database] = nil
             relationships.reloadDeclared(database, tables: foreignKeyTables(in: database))
         }
+    }
+
+    /// A database that was dropped: it may be created again, with other tables.
+    private func forget(_ database: String) {
+        lists[database] = nil
+        listFailures[database] = nil
+        preloadedLists[database] = nil
+        if databaseSpellings[database.lowercased()]?.count == 1 {
+            columns.invalidate(columns.columns.keys.filter { $0.database == database.lowercased() })
+        }
+        relationships.forget(database)
+        schemaChanged()
     }
 
     /// Everything is loaded again when next needed (Refresh Schemas).
@@ -451,7 +474,7 @@ final class CompletionSchemaStore {
     private func preloadPlan(of list: LoadedList) async -> ColumnPreloadPlan {
         let (index, text, cache, moment) = (list.objects.index, focusText, columns, now())
         return await Task.detached(priority: .utility) { () -> ColumnPreloadPlan in
-            let mentioned = SQLMentionedNames(sql: text, currentDatabase: index.database, maxLength: Self.maxFocusText)
+            let mentioned = SQLMentionedNames(sql: text, currentDatabase: index.database, maxLength: Self.maxMentionText)
             let limit = ColumnPreloadPlan.tableLimit - cache.count(in: index.database)
             return ColumnPreloadPlan(index: index, named: mentioned.tables, limit: limit) { !cache.needsLoad($0, now: moment) }
         }.value

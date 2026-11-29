@@ -170,6 +170,14 @@ struct SQLMentionedNamesTests {
         #expect(found.databases.contains("crm"))
     }
 
+    // `FROM crm.` names a database before it names a table.
+    @Test func aNameBeforeADotMayBeADatabase() {
+        for sql in ["SELECT * FROM crm.", "SELECT * FROM `crm`. WHERE 1", "SELECT crm.", "SELECT * FROM crm.leads"] {
+            #expect(SQLMentionedNames(sql: sql, currentDatabase: "shop").databases == ["shop", "crm"], "\(sql)")
+        }
+        #expect(SQLMentionedNames(sql: "SELECT * FROM crm", currentDatabase: "shop").databases == ["shop"])
+    }
+
     @Test func longTextIsCutNotSkipped() {
         let text = "SELECT * FROM orders;\n" + String(repeating: "SELECT 1;\n", count: 100_000) + "SELECT * FROM customers"
         let found = SQLMentionedNames(sql: text, currentDatabase: "shop", maxLength: 1_000)

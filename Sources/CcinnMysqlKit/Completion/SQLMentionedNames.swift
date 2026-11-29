@@ -28,6 +28,8 @@ public struct SQLMentionedNames: Sendable, Equatable {
             }
             var parts = [lexer.identifierValue(of: tokens[index])]
             index += 1
+            // `crm.` at the cursor names a database before it names a table.
+            if index < tokens.count, Self.isDot(tokens[index], lexer) { databases.insert(parts[0]) }
             while index + 1 < tokens.count, Self.isDot(tokens[index], lexer), Self.isName(tokens[index + 1], lexer) {
                 parts.append(lexer.identifierValue(of: tokens[index + 1]))
                 index += 2
@@ -47,7 +49,7 @@ public struct SQLMentionedNames: Sendable, Equatable {
         tables.insert(TableKey(database: database, table: table))
     }
 
-    private static func isName(_ token: SQLToken, _ lexer: SQLLexer) -> Bool {
+    static func isName(_ token: SQLToken, _ lexer: SQLLexer) -> Bool {
         switch token.kind {
         case .identifier, .quotedIdentifier: true
         case .keyword: !SQLKeywords.reserved.contains(lexer.text(of: token).uppercased())

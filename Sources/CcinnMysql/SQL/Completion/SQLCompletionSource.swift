@@ -18,7 +18,7 @@ struct SQLCompletionSource {
         let snapshot = schema.snapshot(currentDatabase: database)
         guard request.text.utf16.count > Self.synchronousLimit else {
             let first = CompletionEngine.complete(request, schema: snapshot, options: options)
-            let loading = loadMissing(of: first, in: database)
+            let loading = loadMissing(of: first, request, in: database)
             deliver(first)
             guard let loading else { return nil }
             return Task { await deliverAgain(request, in: database, options: options, unless: version, after: loading, deliver: deliver) }
@@ -26,7 +26,7 @@ struct SQLCompletionSource {
         return Task {
             let first = await Self.complete(request, schema: snapshot, options: options)
             // A cancelled request's tables are still about to be needed.
-            let loading = loadMissing(of: first, in: database)
+            let loading = loadMissing(of: first, request, in: database)
             guard !Task.isCancelled else { return }
             deliver(first)
             guard let loading else { return }
@@ -41,8 +41,8 @@ struct SQLCompletionSource {
         schema.load(columns: mentioned.tables.filter { schema.isListed($0) }, databases: [])
     }
 
-    private func loadMissing(of result: CompletionResult, in database: String?) -> Task<Void, Never>? {
-        schema.requested(in: database, databases: result.missingDatabases)
+    private func loadMissing(of result: CompletionResult, _ request: CompletionRequest, in database: String?) -> Task<Void, Never>? {
+        schema.requested(in: database, text: request.text)
         guard result.needsMoreSchema else { return nil }
         return schema.load(columns: result.missingColumns, databases: result.missingDatabases)
     }
