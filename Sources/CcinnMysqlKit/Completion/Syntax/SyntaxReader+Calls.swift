@@ -124,34 +124,50 @@ extension SyntaxReader {
     }
 
     private mutating func readWindowSpecification(block: Int) {
-        var keys = ExpressionContext(clause: .window, block: block)
         while !atEnd, word != ")" {
             switch word {
-            case "PARTITION":
-                next()
-                readBy()
-                keys.followers = CompletionKeywords.windowClauses.filter { $0 != "PARTITION BY" }
-                readExpressionList(keys)
-            case "ORDER":
-                next()
-                readBy()
-                keys.followers = CompletionKeywords.windowClauses.filter { !$0.hasSuffix(" BY") }
-                readSortKeys(keys)
-            case "ROWS", "RANGE", "GROUPS":
-                next()
-                offer(.keywords, CompletionKeywords.windowFrameStarts)
-                readWindowFrame()
-            default:
-                if isName {
-                    next()
-                    offer(.keywords, CompletionKeywords.windowClauses)
-                } else if endsParentheses, word != "ORDER" {
-                    return
-                } else {
-                    skipAnything()
-                }
+            case "PARTITION": readPartitionKeys(block)
+            case "ORDER": readWindowOrder(block)
+            default: if !readWindowPart() { return }
             }
         }
+    }
+
+    private mutating func readPartitionKeys(_ block: Int) {
+        next()
+        readBy()
+        var keys = ExpressionContext(clause: .window, block: block)
+        keys.followers = CompletionKeywords.windowClauses.filter { $0 != "PARTITION BY" }
+        readExpressionList(keys)
+    }
+
+    private mutating func readWindowOrder(_ block: Int) {
+        next()
+        readBy()
+        var keys = ExpressionContext(clause: .window, block: block)
+        keys.followers = CompletionKeywords.windowClauses.filter { !$0.hasSuffix(" BY") }
+        readSortKeys(keys)
+    }
+
+    /// The frame, the name of the window built on, or the unknown, which is skipped; `false` at a word that ends the
+    /// parentheses.
+    private mutating func readWindowPart() -> Bool {
+        switch word {
+        case "ROWS", "RANGE", "GROUPS":
+            next()
+            offer(.keywords, CompletionKeywords.windowFrameStarts)
+            readWindowFrame()
+        default:
+            if isName {
+                next()
+                offer(.keywords, CompletionKeywords.windowClauses)
+            } else if endsParentheses {
+                return false
+            } else {
+                skipAnything()
+            }
+        }
+        return true
     }
 
     private mutating func readWindowFrame() {

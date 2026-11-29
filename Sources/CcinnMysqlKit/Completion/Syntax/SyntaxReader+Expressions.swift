@@ -24,6 +24,9 @@ struct ExpressionContext {
     /// Sorts the rows of a set operation, whose names are those of its first branch.
     var sortsSetOperation = false
 
+    /// The column that the item at `place` is compared with.
+    func column(ofItem place: Int) -> [String]? { itemColumns.indices.contains(place) ? itemColumns[place] : nil }
+
     /// The expression is a condition, not an argument in one.
     var isCondition: Bool { call == nil && (clause == .on || clause == .where || clause == .having) }
 }
@@ -630,6 +633,13 @@ extension SyntaxReader {
 
     /// `( … )` where an operand stands: a subquery, a nested expression, or a row of several.
     private mutating func readGroup(_ state: inout ExpressionState, _ context: ExpressionContext) {
+        let inner = contentContext(of: state, context)
+        var content = ParenthesesContent()
+        readParentheses { (reader: inout SyntaxReader) -> Void in content = reader.readQueryOrList(inner) }
+        finishGroup(content, &state)
+    }
+
+    private func contentContext(of state: ExpressionState, _ context: ExpressionContext) -> ExpressionContext {
         var inner = context
         inner.followers = []
         inner.openers = CompletionKeywords.queryStarters
@@ -640,8 +650,10 @@ extension SyntaxReader {
         inner.comparedRow = []
         inner.itemColumns = state.comparedRow
         inner.isListItem = false
-        var content = ParenthesesContent()
-        readParentheses { (reader: inout SyntaxReader) -> Void in content = reader.readQueryOrList(inner) }
+        return inner
+    }
+
+    private func finishGroup(_ content: ParenthesesContent, _ state: inout ExpressionState) {
         let isRow = content.columns.count > 1
         state.finishOperand(column: isRow ? nil : content.columns.first ?? nil, row: isRow ? content.columns : [], subquery: content.subquery)
         // `(a = 1) |`: the predicate is complete already.
@@ -665,28 +677,32 @@ extension SyntaxReader {
         /// The column each item of a list is, if it is one.
         var columns: [[String]?] = []
         var isPredicate = false
+
+        mutating func add(_ item: ExpressionSummary) {
+            columns.append(item.column)
+            isPredicate = isPredicate || item.isPredicate
+        }
     }
 
     /// The content of parentheses in an expression: a query, or expressions.
     @discardableResult
     mutating func readQueryOrList(_ context: ExpressionContext) -> ParenthesesContent {
+        startsQuery(in: context) ? ParenthesesContent(subquery: readSubquery(in: context.block)) : readList(context)
+    }
+
+    private mutating func readSubquery(in parent: Int) -> Int {
+        let block = openBlock(.select, nesting: .subquery, parent: parent)
+        readQuery(block)
+        closeBlock(block)
+        return block
+    }
+
+    private mutating func readList(_ context: ExpressionContext) -> ParenthesesContent {
         var content = ParenthesesContent()
-        if startsQuery(in: context) {
-            let block = openBlock(.select, nesting: .subquery, parent: context.block)
-            readQuery(block)
-            closeBlock(block)
-            content.subquery = block
-            return content
-        }
         var items = context
         while true {
-            if !context.itemColumns.isEmpty {
-                let place = content.columns.count
-                items.comparedWith = context.itemColumns.indices.contains(place) ? context.itemColumns[place] : nil
-            }
-            let summary = readExpression(items)
-            content.columns.append(summary.column)
-            content.isPredicate = content.isPredicate || summary.isPredicate
+            if !context.itemColumns.isEmpty { items.comparedWith = context.column(ofItem: content.columns.count) }
+            content.add(readExpression(items))
             items.openers = []
             if accept(",") { continue }
             if atEnd || word == ")" || endsParentheses { return content }

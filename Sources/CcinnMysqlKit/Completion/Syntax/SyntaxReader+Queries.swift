@@ -318,11 +318,15 @@ extension SyntaxReader {
         readExpressionList(context) { (reader: inout SyntaxReader) -> Void in
             if !reader.accept("ASC") { reader.accept("DESC") }
         }
+        readRollup(followers: context.followers)
+    }
+
+    private mutating func readRollup(followers: [String]) {
         guard word == "WITH", word(after: 1) == "ROLLUP" || index + 1 == source.count else { return }
         next()
         offer(.keywords, ["ROLLUP"])
         accept("ROLLUP")
-        offer(.keywords, context.followers.filter { $0 != "WITH ROLLUP" })
+        offer(.keywords, followers.filter { $0 != "WITH ROLLUP" })
     }
 
     /// ORDER BY after several queries sorts their union: only its names can be used.
