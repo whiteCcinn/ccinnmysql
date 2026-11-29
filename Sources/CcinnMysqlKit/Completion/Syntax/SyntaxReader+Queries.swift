@@ -288,6 +288,7 @@ extension SyntaxReader {
     /// A statement starts here, its `;` missing before it.
     var startsStatement: Bool {
         if CompletionKeywords.reservedStatementStarts.contains(word) { return true }
+        if word == "REPLACE" { return word(after: 1) == "INTO" }
         return word == "WITH" && (word(after: 1) == "RECURSIVE" || (source.isName(at: index + 1) && ["AS", "("].contains(word(after: 2))))
     }
 

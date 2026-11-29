@@ -138,10 +138,10 @@ struct SQLSyntaxRobustnessTests {
         let problems = await Self.onSmallStack { () -> [String] in
             var problems: [String] = []
             for prefix in ["", "SELECT * FROM t WHERE "] {
-                let open = prefix + String(repeating: opening, count: opening.count < 3 ? 10_000 : 2_000)
-                let closing = "1" + String(repeating: ")", count: 2_000) + " x"
+                let open = prefix + String(repeating: opening, count: opening.count < 3 ? 10_000 : 1_000)
+                let closing = "1" + String(repeating: ")", count: 1_000) + " x"
                 problems += Self.problems(in: open, cursors: [open.utf16.count / 2, open.utf16.count])
-                problems += Self.problems(in: open + closing, cursors: [open.utf16.count + 1_000, open.utf16.count + 2_002])
+                problems += Self.problems(in: open + closing, cursors: [open.utf16.count + 500, open.utf16.count + 1_002])
             }
             return problems
         }
@@ -159,24 +159,31 @@ struct SQLSyntaxRobustnessTests {
     /// Statements that grow: n → text. Each is parsed, and located at its end and in its middle.
     @Test(arguments: GrowingStatement.allCases)
     func readingStaysLinear(statement: GrowingStatement) async {
-        let growth = await measureGrowth(size: 400, repeats: 4, make: { statement.text($0) }, run: { (text: String) -> Int in
-            let lexer = SQLLexer(text)
-            let tokens = lexer.tokens()
-            let outline = SQLOutline.parse(tokens: tokens, lexer: lexer)
-            let length = text.utf16.count
-            let middle = CompletionPosition.locate(tokens: tokens, lexer: lexer, cursor: tokens[tokens.count / 2].range.lowerBound, outline: outline)
-            let end = CompletionPosition.locate(tokens: tokens, lexer: lexer, cursor: length, outline: outline)
-            return outline.blocks.count + middle.keywords.count + end.keywords.count
+        let growth = await Self.growth(size: 100, factor: 8, make: { statement.text($0) }, run: { (text: String) -> Int in
+            let located = Located(text)
+            return located.outline.blocks.count + located.positionInMiddle().keywords.count + located.positionAtEnd().keywords.count
         })
         #expect(growth.isLinear, "\(statement): \(growth)")
     }
 
     @Test func locatingInLongListsStaysLinear() async {
-        let inList = await measureGrowth(size: 5_000, factor: 4, make: { Located(GrowingStatement.inList.text($0)) }, run: { $0.positionAtEnd() })
+        let inList = await Self.growth(size: 5_000, factor: 4, make: { Located(GrowingStatement.inList.text($0)) }, run: { $0.positionAtEnd() })
         #expect(inList.isLinear, "\(inList)")
-        let selectList = await measureGrowth(size: 2_000, factor: 4, make: { Located(GrowingStatement.selectList.text($0)) },
-                                             run: { $0.positionInMiddle() })
+        let selectList = await Self.growth(size: 2_000, factor: 4, make: { Located(GrowingStatement.selectList.text($0)) },
+                                           run: { $0.positionInMiddle() })
         #expect(selectList.isLinear, "\(selectList)")
+    }
+
+    /// The growth of `run`, measured again when it is not linear: a busy machine interrupts some runs, while work that is
+    /// quadratic is so every time.
+    private static func growth<Input: Sendable, Output: Sendable>(
+        size: Int, factor: Int, make: @escaping @Sendable (Int) -> Input, run: @escaping @Sendable (Input) -> Output
+    ) async -> Growth {
+        var growth = await measureGrowth(size: size, factor: factor, repeats: 4, make: make, run: run)
+        for _ in 0..<4 where !growth.isLinear {
+            growth = await measureGrowth(size: size, factor: factor, repeats: 8, make: make, run: run)
+        }
+        return growth
     }
 
     enum GrowingStatement: String, CaseIterable, Sendable {

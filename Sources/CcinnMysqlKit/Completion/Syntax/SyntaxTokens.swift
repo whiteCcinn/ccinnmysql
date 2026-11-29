@@ -22,10 +22,28 @@ struct SyntaxTokens: Sendable {
         case .keyword, .identifier, .punctuation, .operator:
             let lower = max(0, min(token.range.lowerBound, lexer.units.count))
             let upper = max(lower, min(token.range.upperBound, lexer.units.count))
-            return SQLLexer.asciiUppercased(lexer.units[lower..<upper]) ?? ""
+            return upper - lower <= CompletionKeywords.longestWord ? asciiUppercased(lexer.units[lower..<upper]) : ""
         case .quotedIdentifier, .string, .number, .comment, .executableComment, .variable:
             return ""
         }
+    }
+
+    /// As `SQLLexer.asciiUppercased`, without an array on the heap for every word of a long statement.
+    private static func asciiUppercased(_ units: ArraySlice<UInt16>) -> String {
+        var isASCII = true
+        let upper = String(unsafeUninitializedCapacity: units.count) { (buffer: UnsafeMutableBufferPointer<UInt8>) -> Int in
+            var count = 0
+            for unit in units {
+                guard unit < 0x80 else {
+                    isASCII = false
+                    return 0
+                }
+                buffer[count] = UInt8(truncatingIfNeeded: unit >= 0x61 && unit <= 0x7A ? unit - 0x20 : unit)
+                count += 1
+            }
+            return count
+        }
+        return isASCII ? upper : ""
     }
 
     func word(at index: Int) -> String {

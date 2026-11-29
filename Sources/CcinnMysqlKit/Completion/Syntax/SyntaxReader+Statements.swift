@@ -186,8 +186,11 @@ extension SyntaxReader {
             offer(.keywords, CompletionKeywords.flushTargets.texts)
         }
         switch acceptPhrase(CompletionKeywords.flushTargets) {
-        case "TABLES", "TABLE": readTableList(block, role: .target, followers: CompletionKeywords.afterFlushTable)
-        default: offer(.nothing)
+        case "TABLES", "TABLE":
+            readTableList(block, role: .target, followers: CompletionKeywords.afterFlushTable.texts)
+            _ = acceptPhrase(CompletionKeywords.afterFlushTable)
+        default:
+            break
         }
         skipStatement()
         offer(.nothing)
@@ -199,11 +202,14 @@ extension SyntaxReader {
     private mutating func readGrant(_ block: Int) {
         let isGrant = word == "GRANT"
         next()
-        offer(.keywords, CompletionKeywords.privileges)
+        offer(.keywords, CompletionKeywords.privileges.texts)
         while !atEnd, word != "ON", word != "TO", word != ";" {
-            let isComma = word == ","
-            skipAnything()
-            offer(.keywords, isComma ? CompletionKeywords.privileges : CompletionKeywords.afterPrivilege)
+            if accept(",") {
+                offer(.keywords, CompletionKeywords.privileges.texts)
+            } else {
+                if acceptPhrase(CompletionKeywords.privileges) == nil, !atEnd { skipAnything() }
+                offer(.keywords, isGrant ? ["ON", "TO"] : ["ON", "FROM"])
+            }
         }
         let followers = isGrant ? CompletionKeywords.afterGrantObject : CompletionKeywords.afterRevokeObject
         if accept("ON") {
@@ -213,11 +219,11 @@ extension SyntaxReader {
         next()
         offer(.nothing)
         next()
-        while !atEnd, word != ";" {
-            offer(.nothing)
-            next()
-        }
-        offer(.keywords, isGrant ? CompletionKeywords.grantOptions : [])
+        while !atEnd, word != ";", isGrant ? !CompletionKeywords.grantOptions.starts.contains(word) : true { next() }
+        offer(.keywords, isGrant ? CompletionKeywords.grantOptions.texts : [])
+        _ = acceptPhrase(CompletionKeywords.grantOptions)
+        offer(.nothing)
+        skipStatement()
     }
 
     private mutating func readGrantObject(_ block: Int) {
@@ -255,10 +261,14 @@ extension SyntaxReader {
         } else if target == "GRANTS FOR" {
             offer(.keywords, ["CURRENT_USER"])
             skipStatement()
-        } else {
+        } else if target == "WARNINGS" || target == "ERRORS" {
+            offer(.keywords, ["LIMIT"])
+            if word == "LIMIT" { readLimit(followers: []) }
+        } else if CompletionKeywords.showsOfDatabase.contains(target) || CompletionKeywords.showsWithFilter.contains(target) {
             readShowFilters(block, listsObjects: CompletionKeywords.showsOfDatabase.contains(target))
         }
         offer(.nothing)
+        skipStatement()
     }
 
     private mutating func readShowCreate(_ object: String, _ block: Int) {
@@ -322,8 +332,10 @@ extension SyntaxReader {
             offer(.nothing)
         case let scope? where scope.hasSuffix("READ ONLY") || scope.hasSuffix("READ WRITE"):
             offer(.nothing)
-        default:
-            readVariables(block)
+        case "PASSWORD":
+            offer(.keywords, ["FOR"])
+        case let scope:
+            readVariables(block, hasScope: scope != nil)
             if accept("FOR") {
                 offer(.statementStart, CompletionKeywords.statementStarters)
                 return
@@ -334,13 +346,17 @@ extension SyntaxReader {
     }
 
     /// `a = 1, @@session.b = 2`; `SET STATEMENT a = 1 FOR statement`.
-    private mutating func readVariables(_ block: Int) {
+    private mutating func readVariables(_ block: Int, hasScope: Bool) {
+        var hasScope = hasScope
         var context = ExpressionContext(clause: .other, block: block)
         context.startsItem = false
         context.openers = CompletionKeywords.settingValues
         repeat {
-            offer(.keywords, CompletionKeywords.setScopes.texts)
-            _ = acceptPhrase(CompletionKeywords.setScopes)
+            if !hasScope {
+                offer(.keywords, CompletionKeywords.setScopes.texts)
+                _ = acceptPhrase(CompletionKeywords.setScopes)
+            }
+            hasScope = false
             offer(.nothing)
             if isName { _ = readPath(of: .column) } else if source.kind(at: index) == .variable { next() }
             offer(.nothing)

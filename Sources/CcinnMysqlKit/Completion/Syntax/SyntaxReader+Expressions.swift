@@ -55,6 +55,8 @@ struct ExpressionState {
     var isEquality: Bool
     /// A comparison of the current predicate has begun (`a = |`).
     var isCompared = false
+    /// `a = |`: ANY, SOME and ALL may start the other side.
+    var allowsQuantifier = false
     /// Operands read on this side of the comparison: a side of one operand can be a column.
     var sideOperands = 0
     /// The last operand, when it is a column.
@@ -100,6 +102,7 @@ struct ExpressionState {
         startsItem = false
         comparedWith = path
         isEquality = path != nil && equality
+        allowsQuantifier = false
         summary.path = nil
         summary.star = nil
         summary.isEmpty = false
@@ -200,8 +203,9 @@ extension SyntaxReader {
         if context.clause == .set || context.clause == .values, context.call == nil { keywords.append("DEFAULT") }
         if state.startsItem, state.isCondition(in: context) {
             keywords += CompletionKeywords.predicateStarters
-        } else if state.isCompared {
+        } else if state.isCompared, state.sideOperands == 0, !state.awaitsUnit {
             keywords += CompletionKeywords.comparandStarters
+            if state.allowsQuantifier { keywords += CompletionKeywords.quantifiers }
         } else {
             keywords += CompletionKeywords.valueStarters
         }
@@ -211,6 +215,7 @@ extension SyntaxReader {
     private func continuationKeywords(_ state: ExpressionState, _ context: ExpressionContext) -> [String] {
         if state.awaitsUnit { return CompletionKeywords.intervalUnits }
         if state.awaitsBetweenAnd { return ["AND"] }
+        if state.summary.star != nil { return context.followers.filter { $0 != "AS" } }
         let followers: [String]
         switch state.cases.last?.part {
         case .value: followers = ["WHEN"]
@@ -425,8 +430,10 @@ extension SyntaxReader {
         switch text {
         case "=", "<=>", "<>", "!=":
             state.expectOperand(comparedWith: state.column, isEquality: true, isComparison: true)
+            state.allowsQuantifier = true
         case "<", ">", "<=", ">=":
             state.expectOperand(comparedWith: state.column, isComparison: true)
+            state.allowsQuantifier = true
         case "&&", "||":
             state.expectPredicate()
         case "?", "}":
