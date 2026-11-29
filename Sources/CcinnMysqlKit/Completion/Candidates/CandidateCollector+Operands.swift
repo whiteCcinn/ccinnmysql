@@ -88,8 +88,7 @@ extension CandidateCollector {
         for entry in index.columnDirectory(schema.columnsByTable).entries {
             var part = CompletionPart(entry.columns, relevance: CompletionRelevance.unscopedColumn)
             part.minimumPrefix = 2
-            // A word typed in full is not replaced by a column of a table nobody has named.
-            part.bestMatch = .prefix
+            part.relevanceInFull = CompletionRelevance.unlikely
             part.finish = quoting
             parts.append(part)
         }

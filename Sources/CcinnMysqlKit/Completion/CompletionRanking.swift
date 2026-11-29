@@ -31,6 +31,7 @@ enum CompletionRanking {
             if !part.boosts.isEmpty { relevance += part.boosts[index] ?? 0 }
             if kind == .keyword, !needle.isEmpty, match < .laterWord { continue }
             if match == .whole, segment.matchesPart(at: index) { match = .prefix }
+            if match == .whole, let inFull = part.relevanceInFull { relevance = inFull }
             let order = Ranked.order(isExtra: part.isExtra, match: min(match, part.bestMatch), relevance: relevance,
                                      usage: showsUsage ? pool.usage.bucket(ofHash: segment.keys.hash(at: index)) : 0, kind: kind,
                                      length: needle.isEmpty ? 0 : segment.keys.range(at: index).count)
