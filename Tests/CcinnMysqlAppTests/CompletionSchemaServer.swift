@@ -29,7 +29,11 @@ actor CompletionSchemaServer {
     /// A cancelled query's answer arrives all the same: it was already on its way.
     private var answersCancelledQueries = false
     private var holds: (@Sendable (ColumnQuery) -> Bool)?
-    private var held: [(query: ColumnQuery, gate: CheckedContinuation<Void, Never>)] = []
+    private var held: [(id: Int, query: ColumnQuery, gate: CheckedContinuation<Void, Never>)] = []
+    private var heldCount = 0
+    /// Gates nobody opened in time: the test that waits behind one fails instead of hanging.
+    private(set) var expiredGates = 0
+    private static let gateLifetime = Duration.seconds(20)
 
     init(tables: [String: [String: [ColumnInfo]]] = [:]) {
         self.tables = tables
@@ -77,12 +81,28 @@ actor CompletionSchemaServer {
         var answer: [String: [ColumnInfo]] = [:]
         for table in wanted { answer[table] = known[table] }
         let error = columnError
-        if holds?(query) == true {
-            await withCheckedContinuation { gate in held.append((query, gate)) }
-        }
+        if holds?(query) == true { await waitAtGate(query) }
         if Task.isCancelled, !answersCancelledQueries { throw MySQLError.cancelled() }
         if let error { throw error }
         return answer
+    }
+
+    private func waitAtGate(_ query: ColumnQuery) async {
+        heldCount += 1
+        let id = heldCount
+        await withCheckedContinuation { gate in
+            held.append((id, query, gate))
+            Task { [weak self] in
+                try? await Task.sleep(for: Self.gateLifetime)
+                await self?.expireGate(id)
+            }
+        }
+    }
+
+    private func expireGate(_ id: Int) {
+        guard let index = held.firstIndex(where: { $0.id == id }) else { return }
+        expiredGates += 1
+        held.remove(at: index).gate.resume()
     }
 
     func foreignKeys(_ database: String, _ wanted: [String]?) async throws -> [String: [ForeignKeyInfo]] {
