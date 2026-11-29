@@ -96,6 +96,11 @@ public struct CompletionResult: Sendable {
     /// Digits may start a name here (after `FROM`, after a dot); elsewhere `20` is a number and matches nothing.
     let allowsNumericName: Bool
     let pool: CompletionPool
+    /// How the session reads the text.
+    let mode: SQLLexingMode
+    /// What the engine found to be no name here, reading the text with the quote closed: the pool is of the text read with
+    /// the quote open, which may be another statement.
+    let refused: Set<CompletionNames.Question>
 
     public init(replacementRange: Range<Int>, prefix: String, items: [CompletionItem], missingColumns: [TableKey] = [],
                 missingDatabases: [String] = [], autoOpen: CompletionAutoOpen = .whenTyping, isQuoted: Bool = false) {
@@ -106,7 +111,8 @@ public struct CompletionResult: Sendable {
     }
 
     init(replacementRange: Range<Int>, prefix: String, items: [CompletionItem], missingColumns: [TableKey],
-         missingDatabases: [String], autoOpen: CompletionAutoOpen, isQuoted: Bool, allowsNumericName: Bool, pool: CompletionPool) {
+         missingDatabases: [String], autoOpen: CompletionAutoOpen, isQuoted: Bool, allowsNumericName: Bool, pool: CompletionPool,
+         mode: SQLLexingMode = .standard, refused: Set<CompletionNames.Question> = []) {
         self.replacementRange = replacementRange
         self.prefix = prefix
         self.items = items
@@ -116,6 +122,8 @@ public struct CompletionResult: Sendable {
         self.isQuoted = isQuoted
         self.allowsNumericName = allowsNumericName
         self.pool = pool
+        self.mode = mode
+        self.refused = refused
     }
 
     /// This result for a text with `offset` more UTF-16 units before the text it was computed for (the editor sends
@@ -125,7 +133,7 @@ public struct CompletionResult: Sendable {
         return CompletionResult(replacementRange: (replacementRange.lowerBound + offset)..<(replacementRange.upperBound + offset),
                                 prefix: prefix, items: items, missingColumns: missingColumns, missingDatabases: missingDatabases,
                                 autoOpen: autoOpen, isQuoted: isQuoted, allowsNumericName: allowsNumericName,
-                                pool: pool)
+                                pool: pool, mode: mode, refused: refused)
     }
 
     public var needsMoreSchema: Bool { !missingColumns.isEmpty || !missingDatabases.isEmpty }
@@ -142,29 +150,33 @@ public struct CompletionResult: Sendable {
         let start = replacementRange.lowerBound
         let length = text.length
         guard start <= cursor, cursor <= length else { return nil }
-        var nameStart = start
         // The engine takes `"` for a quote only under ANSI_QUOTES.
-        var quote: unichar?
         if isQuoted {
             guard cursor > start, text.character(at: start) == Self.backQuote || text.character(at: start) == Self.doubleQuote else { return nil }
-            quote = text.character(at: start)
-            nameStart = start + 1
         }
+        let nameStart = isQuoted ? start + 1 : start
         for index in nameStart..<cursor {
             let unit = text.character(at: index)
-            let belongs = quote.map { !Self.endsQuotedName(unit, $0) } ?? SQLLexer.isIdentifierPart(unit)
+            let belongs = isQuoted ? !Self.endsQuotedName(unit, text.character(at: start)) : SQLLexer.isIdentifierPart(unit)
             guard belongs else { return nil }
         }
         let names = CompletionNames(text)
-        let end = isQuoted ? names.endOfQuotedName(openedAt: start, cursor: cursor) : names.endOfPlainName(openedAt: start, cursor: cursor)
+        let end: Int
+        if isQuoted {
+            guard let name = names.quotedName(openedAt: start, cursor: cursor, mode: mode, answer: { !refused.contains($0) && pool.answers($0) })
+            else { return nil }
+            end = name.end
+        } else {
+            end = names.endOfPlainName(openedAt: start, cursor: cursor)
+        }
         let prefix = text.substring(with: NSRange(location: nameStart, length: cursor - nameStart))
         let items = !isQuoted && !allowsNumericName && Self.isNumber(prefix)
             ? [] : CompletionRanking.rank(pool, prefix: prefix, limit: limit, quoted: isQuoted,
-                                                  separated: start == end && names.continuesName(at: end))
+                                                  separated: end <= nameStart && names.continuesName(at: end))
         return CompletionResult(replacementRange: start..<end, prefix: prefix, items: items,
                                 missingColumns: missingColumns, missingDatabases: missingDatabases,
                                 autoOpen: autoOpen, isQuoted: isQuoted, allowsNumericName: allowsNumericName,
-                                pool: pool)
+                                pool: pool, mode: mode, refused: refused)
     }
 
     /// `20`, `0x1F`: the server reads it as a number, not a name (`1abc` is a name).

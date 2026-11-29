@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-11-30
+
+### Added
+
+- **Completion follows the grammar.** 1.7 looked back to the nearest keyword; now the statement is read as MySQL reads it, and only what can stand at the cursor is offered, with names resolved per query block:
+  - a subquery, a CTE, a derived table or a `UNION` branch sees its own names (and, where SQL lets it, the enclosing ones), output columns of CTEs and derived tables included, `*` expanded;
+  - after `JOIN`, whole joins and, after `ON`, their conditions, from declared foreign keys, the knowledge base or matching names; `SET`, `INSERT` column lists, `GROUP BY`/`ORDER BY` outputs, ENUM values after a comparison, and triggers' `NEW`/`OLD`;
+  - a column is written with its table only when another one in scope has the same name (or always, or never: Settings);
+  - match by word initials and parts of words (`oit` finds `order_items`), matched letters in bold, recently used names first among equals;
+  - what you typed in full stays first and is never replaced by a longer name; keywords keep the letter case of the statement.
+- **Settings ▸ General ▸ SQL completion**: suggest while typing, letter case of keywords, when columns are qualified, aliases for completed tables. Carried by settings export.
+- **Columns load ahead**: those of the current database (at most 2,000 tables) in the background, those of the tables in the editor first; columns of case-sensitive servers load by the server's spelling. Foreign keys come from one query per database, which no longer opens every database's tables on MySQL 5.7.
+
+### Changed
+
+- **Typing costs the edit, not the script.** A key in a script of 2,000 lines took about 31 ms of the main thread and 20,000 lines about 274 ms; now 0.2–0.7 ms and 0.2–3.1 ms (release build, CPU time). The list for a statement of up to 20,000 characters opens within the key event. Highlighting, line numbers and the statement under the cursor follow the edit.
+- The suggestion list is a native table: it keeps its place and width while a name is typed, its height fits the rows, Return on nothing to change breaks the line, ⌃Space pressed again searches wider, and Pinyin and other input methods complete like typing.
+- Foreign keys listed for completion and the knowledge base come without their referential actions, which nothing there used.
+
+### Fixed
+
+- **Closing a window while a statement, an export, a refresh or a session change was running crashed the app**, other windows with it.
+- **Undoing a completion or Format SQL selected the text it put back, so the next key erased it.** Undo and redo now restore text and caret.
+- Accepting a suggestion before a word, before an existing dot or in an unclosed back-quoted name changed text outside the name; in a statement with several tables the wrong join, `GROUP BY` text with comments, and names needing quotes could be inserted.
+- Columns and tables shown as they were before a change made elsewhere: in tabs without a database, for other databases, after DDL under `ANSI_QUOTES` or naming a reserved word, and after `DROP`/`CREATE DATABASE`.
+- Two databases whose names differ only by letter case keep their own tables and columns. A lost connection no longer hides columns for a minute. A cancelled query no longer puts a closed connection back into the pool.
+
+### Known limits
+
+- The closing quote of a lone quote in the first line of 20,000 lines costs about 10 ms once.
+- Words of MySQL 8.4 that older servers do not have are still offered there. Suggestions were checked against the parser of 8.4 only.
+- In a routine body without `DELIMITER` lines, completion sees the statement between two `;` only. Lists do not open on `"` under `ANSI_QUOTES`.
+- No index names after `DROP INDEX` or `FORCE INDEX (`; a stray back-quote later on the line can hide a list.
+
 ## [1.7.0] - 2026-11-24
 
 ### Added
