@@ -132,26 +132,17 @@ final class SQLTabModel {
     let title: String
     /// Edits made in the editor arrive through `editorDidEdit` first; any other assignment (History →
     /// Open) replaces the text, which makes every server diagnostic stale.
-    ///
-    /// Observed by hand: the setter that the Observable macro writes compares the old and the new text before it tells
-    /// anyone, which took 100 ms per key in a script of 20,000 lines.
     var text: String {
-        get {
-            access(keyPath: \.text)
-            return storedText
-        }
+        get { editedText.value }
         set {
-            withMutation(keyPath: \.text) { storedText = newValue }
-            if editorEditPending {
-                editorEditPending = false
-                if lineIndexIsStale { rebuildLineIndex() }
-            } else {
-                textWasReplaced()
+            editedText.set(newValue) { (change: SQLTabText.Change) -> Void in
+                if change == .replaced { textWasReplaced() }
+                scheduleLint()
             }
-            scheduleLint()
         }
     }
-    @ObservationIgnored private var storedText: String
+    /// The text, maintained edit by edit, and its lines (positions without scanning the text).
+    @ObservationIgnored private let editedText: SQLTabText
     var selection = NSRange(location: 0, length: 0)
     private(set) var database: String? {
         didSet { if database != oldValue, !isClosed { workspace.completionContextDidChange() } }
@@ -186,7 +177,6 @@ final class SQLTabModel {
     /// The tab was closed: what still runs ends, and nothing new starts.
     @ObservationIgnored private var isClosed = false
     private var lintTask: Task<Void, Never>?
-    private var editorEditPending = false
     /// How this tab's session lexes SQL (sql_mode NO_BACKSLASH_ESCAPES and ANSI_QUOTES): read from the server when the
     /// tab opens and after statements that mention sql_mode, and the backslash mode after every statement. `nil` until
     /// known; splitting, local checks and highlighting then use the servers' default, and the formatter refuses text
@@ -196,9 +186,6 @@ final class SQLTabModel {
     private(set) var sessionCharset: String?
     @ObservationIgnored private var lexingModeTask: Task<Void, Never>?
     var effectiveLexingMode: SQLLexingMode { lexingMode ?? .standard }
-    /// Line starts of `text`, maintained edit by edit (positions without scanning the text).
-    @ObservationIgnored private var lineIndex: SQLLineIndex
-    @ObservationIgnored private var lineIndexIsStale = false
     /// Editor ranges of the statements in the running batch, by index; `nil` once a statement was edited.
     private var runAnchors: [Range<Int>?] = []
 
@@ -251,8 +238,7 @@ final class SQLTabModel {
 
     init(title: String, text: String, database: String?, workspace: WorkspaceModel) {
         self.title = title
-        storedText = text
-        lineIndex = SQLLineIndex(text)
+        editedText = SQLTabText(text)
         self.database = database
         self.workspace = workspace
         session = workspace.client.openSession(database: database)
@@ -288,12 +274,9 @@ final class SQLTabModel {
     /// Called by the editor before it writes the edited text: keeps markers, run anchors and the line
     /// index on their text.
     func editorDidEdit(_ edits: [SQLTextEdit]) {
-        editorEditPending = true
+        editedText.editorDidEdit(edits)
         formatting.textDidChange()
         guard !edits.isEmpty else { return }
-        for edit in edits where !lineIndexIsStale {
-            if !lineIndex.apply(edit) { lineIndexIsStale = true }
-        }
         let server = SQLDiagnosticTracker.apply(edits, to: serverDiagnostics)
         if server != serverDiagnostics { serverDiagnostics = server }
         let local = SQLDiagnosticTracker.apply(edits, to: localDiagnostics)
@@ -311,17 +294,11 @@ final class SQLTabModel {
 
     /// 1-based line and column of an offset in `text` (O(log lines + line length)).
     func position(of offset: Int) -> SQLTextPosition {
-        lineIndex.position(of: offset, in: text as NSString)
-    }
-
-    private func rebuildLineIndex() {
-        lineIndex = SQLLineIndex(text)
-        lineIndexIsStale = false
+        editedText.position(of: offset)
     }
 
     private func textWasReplaced() {
         formatting.textDidChange()
-        rebuildLineIndex()
         if !serverDiagnostics.isEmpty { serverDiagnostics = [] }
         if !localDiagnostics.isEmpty { localDiagnostics = [] }
         runAnchors = runAnchors.map { _ in nil }

@@ -6,6 +6,7 @@ extension CandidateCollector {
     // MARK: Tables
 
     mutating func addTables(_ role: CompletionPosition.TableRole) {
+        if role == .source { return addSourceNames() }
         // `FROM (|`: more often a query than a table, so the list waits for a letter.
         autoOpen = opensQuery ? .whenTyping : .immediately
         let writer = tableWriter(role)
@@ -15,13 +16,15 @@ extension CandidateCollector {
         switch role {
         case .from: boosts = boostsForSelectedColumns()
         case .join: boosts = addJoins()
-        case .target, .view: break
+        case .target, .base, .view, .source: break
         }
         if let index = schema.currentIndex {
             if role != .view {
                 add(index.tables, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.tables), finish: finish)
             }
-            add(index.views, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.views), finish: finish)
+            if role != .base {
+                add(index.views, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.views), finish: finish)
+            }
         } else if let current = schema.currentDatabase {
             scope.needsDatabase(current)
         }
@@ -29,6 +32,34 @@ extension CandidateCollector {
         addQualifiedTables(role, relevance: CompletionRelevance.qualifiedTable, writer)
         // Once a few letters say so: they are rarer than tables.
         if role == .from || role == .join { add(FunctionItems.tables, relevance: CompletionRelevance.function, minimumPrefix: 2, finish: functionFinish) }
+    }
+
+    /// The tables the query reads, and no other: by the only name each has there, its alias or its own.
+    private mutating func addSourceNames() {
+        for source in tablesOfBlock {
+            guard let name = source.qualifier else { continue }
+            add(CompletionItem(kind: .alias, label: name, insertText: context.written(name), detail: source.alias.map { _ in "alias" } ?? "table",
+                               relevance: CompletionRelevance.table))
+        }
+        // `DELETE |` takes a keyword just as well.
+        autoOpen = context.position.keywords.isEmpty && !tablesOfBlock.isEmpty ? .immediately : .whenTyping
+    }
+
+    /// `DELETE shop.| FROM shop.orders`: those of `database`.
+    mutating func addSourceMembers(of database: String) {
+        for source in tablesOfBlock {
+            guard case let .table(path) = source.kind, path.count == 2, let name = path.last,
+                  path[0].caseInsensitiveCompare(database) == .orderedSame else { continue }
+            add(CompletionItem(kind: .table, label: name, insertText: context.written(name), detail: "table", relevance: CompletionRelevance.table))
+        }
+    }
+
+    /// The sources of the position's block that are no derived tables: what can be locked or deleted from.
+    private var tablesOfBlock: [SQLOutline.Source] {
+        scope.visibleOutlineSources(of: context.position.block).filter { $0.level == 0 }.map(\.source).filter { source in
+            if case .table = source.kind { return true }
+            return false
+        }
     }
 
     private var opensQuery: Bool { context.position.keywords.first == "SELECT" && context.position.slot != .explainTarget }
@@ -47,7 +78,7 @@ extension CandidateCollector {
         let minimumPrefix = context.isWidened || current == nil ? 0 : 3
         for (key, index) in schema.indexes.sorted(by: { $0.key < $1.key }) where key != current {
             let isSystem = SchemaInfo.systemSchemas.contains(key)
-            for segment in role == .view ? [index.views] : [index.tables, index.views] {
+            for segment in Self.segments(of: index, role) {
                 var part = CompletionPart(segment, relevance: isSystem ? relevance - 1 : relevance)
                 part.minimumPrefix = minimumPrefix
                 part.bestMatch = .laterWord
@@ -56,6 +87,15 @@ extension CandidateCollector {
                 part.finish = { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item, in: index.database) }
                 parts.append(part)
             }
+        }
+    }
+
+    /// The tables and views of `index` that can stand as `role`.
+    static func segments(of index: SchemaIndex, _ role: CompletionPosition.TableRole) -> [CompletionSegment] {
+        switch role {
+        case .view: [index.views]
+        case .base: [index.tables]
+        case .from, .join, .target, .source: [index.tables, index.views]
         }
     }
 

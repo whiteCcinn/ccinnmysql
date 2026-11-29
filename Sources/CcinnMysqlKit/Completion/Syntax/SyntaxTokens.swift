@@ -2,22 +2,23 @@ import Foundation
 
 /// One statement's significant tokens, with the words its grammar turns on decoded once. Every lookup is in bounds:
 /// past either end there is an empty word and no name.
-struct SyntaxTokens: Sendable {
+final class SyntaxTokens: Sendable {
     let lexer: SQLLexer
     let tokens: [SQLToken]
     /// Unquoted words in upper case, punctuation and operators as written; empty for literals and quoted names.
     let words: [String]
 
-    /// The tokens that end by `limit`.
-    init(_ tokens: [SQLToken], lexer: SQLLexer, endingBy limit: Int = .max) {
+    /// The tokens that end by `limit`. The one at `typedName` is a name, whatever it spells.
+    init(_ tokens: [SQLToken], lexer: SQLLexer, endingBy limit: Int = .max, typedName: Range<Int>? = nil) {
         self.lexer = lexer
         self.tokens = tokens.prefix { $0.range.upperBound <= limit }.filter { $0.kind != .comment && $0.kind != .executableComment }
-        words = self.tokens.map { (token: SQLToken) -> String in Self.word(of: token, lexer) }
+        let typed = typedName.flatMap { $0.isEmpty ? nil : $0 }
+        words = self.tokens.map { (token: SQLToken) -> String in token.range == typed ? "" : Self.word(of: token, lexer) }
     }
 
     var count: Int { tokens.count }
 
-    private static func word(of token: SQLToken, _ lexer: SQLLexer) -> String {
+    static func word(of token: SQLToken, _ lexer: SQLLexer) -> String {
         switch token.kind {
         case .keyword, .identifier, .punctuation, .operator:
             let lower = max(0, min(token.range.lowerBound, lexer.units.count))
@@ -69,6 +70,12 @@ struct SyntaxTokens: Sendable {
 
     func isString(at index: Int) -> Bool { kind(at: index) == .string }
 
+    /// `@x`, not `@@x`.
+    func isUserVariable(at index: Int) -> Bool {
+        guard kind(at: index) == .variable, lexer.units.indices.contains(start(of: index) + 1) else { return false }
+        return lexer.units[start(of: index) + 1] != 0x40
+    }
+
     /// A quoted name, or a word that may be a name. A reserved word before a dot that touches it is meant as a name.
     func isName(at index: Int) -> Bool {
         switch kind(at: index) {
@@ -116,9 +123,35 @@ struct SyntaxTokens: Sendable {
         guard tokens.indices.contains(index) else { return "" }
         let token = tokens[index]
         guard token.kind == .string else { return lexer.identifierValue(of: token) }
-        let text = lexer.text(of: token)
-        guard let quote = text.first else { return "" }
-        let inner = text.dropFirst()
-        return String(inner.last == quote ? inner.dropLast() : inner)
+        return Self.value(ofString: lexer.text(of: token), backslashEscapes: lexer.backslashEscapes)
+    }
+
+    /// What a quoted string stands for: doubled quotes once, escapes resolved as the server resolves them.
+    private static func value(ofString text: String, backslashEscapes: Bool) -> String {
+        var rest = text.unicodeScalars.makeIterator()
+        guard let quote = rest.next() else { return "" }
+        var value = String.UnicodeScalarView()
+        while let scalar = rest.next() {
+            if scalar == quote {
+                // Doubled, or the end.
+                guard rest.next() == quote else { break }
+                value.append(quote)
+            } else if scalar == "\\", backslashEscapes, let escaped = rest.next() {
+                switch escaped {
+                case "n": value.append("\n")
+                case "t": value.append("\t")
+                case "r": value.append("\r")
+                case "b": value.append("\u{8}")
+                case "0": value.append("\0")
+                case "Z": value.append("\u{1A}")
+                // Kept, for LIKE.
+                case "%", "_": value.append(contentsOf: ["\\", escaped])
+                default: value.append(escaped)
+                }
+            } else {
+                value.append(scalar)
+            }
+        }
+        return String(value)
     }
 }

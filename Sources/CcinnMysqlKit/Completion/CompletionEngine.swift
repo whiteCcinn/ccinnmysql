@@ -23,17 +23,19 @@ public enum CompletionEngine {
                                 limit: Int = defaultLimit) -> CompletionResult {
         let reading = Reading(request, options.lexingMode)
         let (lexer, cursor) = (reading.lexer, reading.cursor)
-        let tokens = statementTokens(around: cursor, lexer)
+        let tokens = Array(SQLOutline.statementTokens(lexer.tokens(), around: cursor, lexer: lexer))
         guard !isInsideText(cursor, tokens, lexer), var name = nameAtCursor(tokens: tokens, cursor: cursor, lexer: lexer) else {
             return .empty(at: cursor)
         }
+        // The word as it has been read: without a quote that is still open.
+        let typedName = name.replacementRange
         if let quote = reading.openQuote, name.replacementRange.lowerBound == quote + 1 {
             name.replacementRange = quote..<name.replacementRange.upperBound
             name.isQuoted = true
             name.isNumber = false
         }
         let significant = tokens.filter { $0.kind != .comment }
-        let outline = SQLOutline.parse(tokens: significant, lexer: lexer)
+        let outline = SQLOutline.parse(tokens: significant, lexer: lexer, typedName: typedName)
         let position = CompletionPosition.locate(tokens: significant, lexer: lexer, cursor: name.replacementRange.lowerBound, outline: outline)
         let context = CompletionContext(schema: schema, options: options, invocation: request.invocation, lexer: lexer, tokens: significant,
                                         outline: outline, position: position, replacementRange: name.replacementRange, isQuoted: name.isQuoted)
@@ -77,15 +79,6 @@ public enum CompletionEngine {
                   !CompletionNames(lexer.units).isClosed(openedAt: around.range.lowerBound) else { return nil }
             return around.range.lowerBound
         }
-    }
-
-    /// The tokens of the statement the cursor is in, without its `;`.
-    private static func statementTokens(around cursor: Int, _ lexer: SQLLexer) -> [SQLToken] {
-        let tokens = lexer.tokens()
-        func isSemicolon(_ token: SQLToken) -> Bool { token.kind == .punctuation && lexer.units[token.range.lowerBound] == 0x3B }
-        let start = tokens.last { isSemicolon($0) && $0.range.upperBound <= cursor }?.range.upperBound ?? 0
-        let end = tokens.first { isSemicolon($0) && $0.range.lowerBound >= cursor }?.range.lowerBound ?? lexer.units.count
-        return tokens.filter { $0.range.lowerBound >= start && $0.range.upperBound <= end }
     }
 
     /// Nothing is completed inside strings and comments.

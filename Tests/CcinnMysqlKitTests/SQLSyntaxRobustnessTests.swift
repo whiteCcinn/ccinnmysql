@@ -152,7 +152,7 @@ struct SQLSyntaxRobustnessTests {
     @Test func aPositionAfterDeepNestingIsStillFound() {
         let text = "SELECT * FROM t WHERE " + String(repeating: "(", count: 10_000) + "1" + String(repeating: ")", count: 10_000) + " "
         let position = CompletionPositionTests.locate(text, cursor: text.utf16.count)
-        #expect(position.keywords.first == "AND")
+        #expect(position.slot == .keywords && position.keywords.contains("AND") && position.keywords.contains("GROUP BY"))
     }
 
     // MARK: Time

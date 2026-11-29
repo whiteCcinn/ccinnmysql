@@ -33,8 +33,12 @@ struct CompletionPosition: Sendable, Equatable {
         case join
         /// `UPDATE |`, `INSERT INTO |`, `TRUNCATE |`, `ALTER TABLE |`, `DESCRIBE |`, …: an existing base table.
         case target
+        /// `ALTER TABLE |`, `TRUNCATE |`, `REFERENCES |`: a table, and no view.
+        case base
         /// `DROP VIEW |`, `SHOW CREATE VIEW |`.
         case view
+        /// `FOR UPDATE OF |`, `DELETE | FROM …`: a source of the block, by its alias or name.
+        case source
     }
 
     enum ColumnRole: Sendable, Equatable {
@@ -129,7 +133,7 @@ struct CompletionPosition: Sendable, Equatable {
         case let .joinCondition(operand):
             slot = .joinCondition(completed(operand, tokens: tokens, lexer: lexer, cursor: cursor, outline: outline))
         case let .column(role, listed):
-            let following: [String] = Self.namesAfter(cursor, tokens, lexer).compactMap(\.last)
+            let following: [String] = Self.namesAfter(cursor, tokens, lexer, outline).compactMap(\.last)
             slot = .column(role, listed: listed + following)
         case .index(table: []):
             guard outline.blocks.indices.contains(block), case let .table(path)? = outline.blocks[block].sources.first?.kind else {
@@ -152,7 +156,7 @@ struct CompletionPosition: Sendable, Equatable {
                 if case let .column(path) = output.value { operand.listed.append(path) }
             }
         case .groupBy, .orderBy:
-            operand.listed += Self.namesAfter(cursor, tokens, lexer)
+            operand.listed += Self.namesAfter(cursor, tokens, lexer, outline)
         default:
             break
         }
@@ -161,8 +165,8 @@ struct CompletionPosition: Sendable, Equatable {
 
     /// The names of the list the cursor is in that are written after it: items that are a name, or start with one that is
     /// assigned to or sorted by. The name at the cursor is left out.
-    private static func namesAfter(_ cursor: Int, _ tokens: ArraySlice<SQLToken>, _ lexer: SQLLexer) -> [[String]] {
-        let source = SyntaxTokens(Array(tokens), lexer: lexer)
+    private static func namesAfter(_ cursor: Int, _ tokens: ArraySlice<SQLToken>, _ lexer: SQLLexer, _ outline: SQLOutline) -> [[String]] {
+        let source = SyntaxTokens(Array(tokens), lexer: lexer, typedName: outline.typedName)
         var reader = SyntaxReader(source)
         var names: [[String]] = []
         if source.start(of: 0) == cursor, reader.isName { _ = reader.readPath(of: .column) }

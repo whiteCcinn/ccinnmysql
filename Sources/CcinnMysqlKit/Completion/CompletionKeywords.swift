@@ -43,6 +43,9 @@ enum CompletionKeywords {
     /// Reserved words between operands.
     static let operatorWords: Set<String> = words("BETWEEN COLLATE DIV IN IS LIKE MOD REGEXP RLIKE")
 
+    /// Character set introducers.
+    static let characterSetIntroducers: Set<String> = Set(characterSets.map { "_" + $0.uppercased() })
+
     /// Words that make one literal with the string after them (`DATE '2024-01-01'`); so do character set introducers
     /// (`_utf8mb4'x'`).
     static let literalPrefixes: Set<String> = words("DATE N TIME TIMESTAMP")
@@ -114,10 +117,21 @@ enum CompletionKeywords {
     BOOL CHARACTER DEC FIXED FLOAT4 FLOAT8 INT1 INT2 INT3 INT4 INT8 LONG MIDDLEINT NATIONAL NUMBER NVARCHAR PRECISION RAW VARCHARACTER
     """))
 
+    /// Types that have a sign.
+    static let numericTypes: Set<String> = words("""
+    BIGINT DEC DECIMAL DOUBLE FIXED FLOAT FLOAT4 FLOAT8 INT INT1 INT2 INT3 INT4 INT8 INTEGER MEDIUMINT MIDDLEINT NUMBER NUMERIC REAL \
+    SMALLINT TINYINT
+    """)
+    /// Types that have a character set.
+    static let textTypes: Set<String> = words("""
+    CHAR CHARACTER ENUM LONG LONGTEXT MEDIUMTEXT SET TEXT TINYTEXT VARCHAR VARCHARACTER
+    """)
+    /// Types that need a length or their values.
+    static let typesWithArguments: Set<String> = words("ENUM NVARCHAR SET VARBINARY VARCHAR VARCHARACTER VECTOR")
+
     /// Types of `CAST(… AS |`.
     static let castTypes: [String] = list("""
-    SIGNED, UNSIGNED, CHAR, DECIMAL, DATE, DATETIME, JSON, TIME, DOUBLE, FLOAT, BINARY, YEAR, REAL, NCHAR, INT, VARCHAR, POINT, \
-    LINESTRING, POLYGON
+    SIGNED, UNSIGNED, CHAR, DECIMAL, DATE, DATETIME, JSON, TIME, DOUBLE, FLOAT, BINARY, YEAR, REAL, NCHAR, POINT, LINESTRING, POLYGON
     """)
 
     /// The storage engines of the servers supported, as they print them.
@@ -154,15 +168,35 @@ enum CompletionKeywords {
     """)
     /// The other side of a comparison starts.
     static let comparandStarters: [String] = list("""
-    NULL, TRUE, FALSE, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIME, CASE, INTERVAL, NOT, BINARY, CURRENT_USER
+    NULL, TRUE, FALSE, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIME, CASE, INTERVAL, EXISTS, BINARY, CURRENT_USER
     """)
     static let quantifiers: [String] = list("ANY, ALL, SOME")
-    static let comparisons: [String] = list("""
+    private static let comparisons: [String] = list("""
     IN, LIKE, IS NULL, IS NOT NULL, BETWEEN, NOT IN, NOT LIKE, NOT BETWEEN, REGEXP, NOT REGEXP, RLIKE, IS TRUE, IS FALSE, IS NOT TRUE, \
     IS NOT FALSE
     """)
+    private static let tests: [String] = comparisons.filter { $0.hasPrefix("IS ") }
     static let logicalOperators: [String] = list("AND, OR, XOR")
-    static let otherOperators: [String] = list("DIV, MOD, COLLATE, SOUNDS LIKE, MEMBER OF")
+
+    /// The comparisons and tests that may follow.
+    static func comparisons(_ reach: ExpressionState.Reach) -> [String] {
+        switch reach {
+        case .operand, .dateSum: comparisons
+        case .sum, .pattern, .predicate: tests
+        case .test, .nothing, .interval: []
+        }
+    }
+
+    /// The other operators that may.
+    static func otherOperators(_ reach: ExpressionState.Reach) -> [String] {
+        switch reach {
+        case .operand: ["DIV", "MOD", "COLLATE", "SOUNDS LIKE", "MEMBER OF"]
+        case .dateSum: ["DIV", "MOD", "SOUNDS LIKE", "MEMBER OF"]
+        case .sum: ["DIV", "MOD", "COLLATE"]
+        case .pattern: ["ESCAPE", "COLLATE"]
+        case .predicate, .test, .nothing, .interval: []
+        }
+    }
     static let afterNot: [String] = list("IN, LIKE, BETWEEN, REGEXP, RLIKE")
     static let afterIs = KeywordPhrases("NULL, NOT NULL, TRUE, FALSE, UNKNOWN, NOT TRUE, NOT FALSE, NOT UNKNOWN")
     static let sortDirections: [String] = list("ASC, DESC")
@@ -174,20 +208,27 @@ enum CompletionKeywords {
     ]
     /// Offered first after an argument.
     static let callFollowers: [String: [String]] = [
-        "CAST": ["AS"], "CONVERT": ["USING"], "EXTRACT": ["FROM"], "TRIM": ["FROM"], "SUBSTRING": ["FROM", "FOR"],
-        "SUBSTR": ["FROM", "FOR"], "POSITION": ["IN"], "OVERLAY": ["PLACING", "FROM", "FOR"], "CHAR": ["USING"],
-        "GROUP_CONCAT": ["ORDER BY", "SEPARATOR", "LIMIT"], "JSON_ARRAYAGG": ["ORDER BY"], "JSON_VALUE": ["RETURNING"],
+        "CAST": ["AS"], "CONVERT": ["USING"], "EXTRACT": ["FROM"], "TRIM": ["FROM"], "SUBSTRING": ["FROM"],
+        "SUBSTR": ["FROM"], "POSITION": ["IN"], "CHAR": ["USING"],
+        "GROUP_CONCAT": ["ORDER BY", "SEPARATOR", "LIMIT"], "JSON_ARRAYAGG": ["ORDER BY"],
         "WEIGHT_STRING": ["AS"], "AGAINST": ["IN BOOLEAN MODE", "IN NATURAL LANGUAGE MODE", "WITH QUERY EXPANSION"],
     ]
     static let matchModes = KeywordPhrases("""
     IN BOOLEAN MODE, IN NATURAL LANGUAGE MODE, IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION, WITH QUERY EXPANSION
     """)
 
+    /// Functions that take no arguments.
+    static let callsWithoutArguments: Set<String> = words("CUME_DIST DENSE_RANK PERCENT_RANK RANK ROW_NUMBER")
+    /// Functions whose first argument is no condition.
+    static let callsOfSums: Set<String> = words("AGAINST JSON_VALUE POSITION")
+    /// Functions whose second argument is an interval.
+    static let callsWithInterval: Set<String> = words("DATE_ADD DATE_SUB")
+    /// After the path of JSON_VALUE and of a column of JSON_TABLE.
+    static let jsonReplies = KeywordPhrases("DEFAULT, NULL ON EMPTY, ERROR ON EMPTY, NULL ON ERROR, ERROR ON ERROR")
+    static let jsonOccasions = KeywordPhrases("ON EMPTY, ON ERROR")
+
     static let windowClauses: [String] = list("PARTITION BY, ORDER BY, ROWS BETWEEN, RANGE BETWEEN, ROWS, RANGE, GROUPS")
-    static let windowFrames = KeywordPhrases("""
-    BETWEEN, UNBOUNDED PRECEDING, UNBOUNDED FOLLOWING, CURRENT ROW, PRECEDING, FOLLOWING, AND, \
-    EXCLUDE CURRENT ROW, EXCLUDE GROUP, EXCLUDE TIES, EXCLUDE NO OTHERS
-    """)
+    static let windowFrames = KeywordPhrases("UNBOUNDED PRECEDING, UNBOUNDED FOLLOWING, CURRENT ROW")
     static let windowFrameStarts: [String] = list("BETWEEN, UNBOUNDED PRECEDING, CURRENT ROW")
     static let windowFrameBounds: [String] = list("UNBOUNDED PRECEDING, CURRENT ROW, UNBOUNDED FOLLOWING")
 
@@ -198,7 +239,9 @@ enum CompletionKeywords {
 
     static let setOperations: [String] = list("UNION ALL, UNION, EXCEPT, INTERSECT")
     static let afterSetOperator: [String] = list("ALL, SELECT, DISTINCT, VALUES, TABLE")
+    static let afterSetQuantifier: [String] = list("SELECT, VALUES, TABLE")
     static let locking: [String] = list("FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE")
+    static let rowLocks: [String] = list("FOR UPDATE, FOR SHARE")
     static let joins = KeywordPhrases("""
     JOIN, LEFT JOIN, INNER JOIN, RIGHT JOIN, CROSS JOIN, LEFT OUTER JOIN, RIGHT OUTER JOIN, NATURAL JOIN, NATURAL LEFT JOIN, \
     NATURAL LEFT OUTER JOIN, NATURAL RIGHT JOIN, NATURAL RIGHT OUTER JOIN, NATURAL INNER JOIN, STRAIGHT_JOIN
@@ -210,25 +253,36 @@ enum CompletionKeywords {
     static let intoTargets: [String] = list("OUTFILE, DUMPFILE")
     static let shareLock = KeywordPhrases("LOCK IN SHARE MODE")
     static let forLocks = KeywordPhrases("UPDATE, SHARE")
-    static let lockOptions = KeywordPhrases("OF, NOWAIT, SKIP LOCKED")
+    static let lockOptions = KeywordPhrases("NOWAIT, SKIP LOCKED")
+    static let rowFormatOptions = KeywordPhrases("""
+    CHARACTER SET, FIELDS TERMINATED BY, FIELDS ENCLOSED BY, FIELDS OPTIONALLY ENCLOSED BY, FIELDS ESCAPED BY, COLUMNS TERMINATED BY, \
+    COLUMNS ENCLOSED BY, COLUMNS OPTIONALLY ENCLOSED BY, COLUMNS ESCAPED BY, LINES TERMINATED BY, LINES STARTING BY, TERMINATED BY, \
+    ENCLOSED BY, OPTIONALLY ENCLOSED BY, ESCAPED BY, STARTING BY
+    """)
 
-    private static let queryEnd: [String] = setOperations + list("INTO OUTFILE") + locking
+    private static let sortedEnd: [String] = locking + list("INTO OUTFILE")
+    private static let queryEnd: [String] = setOperations + sortedEnd
+    /// What a query can have only where it is the whole statement.
+    static let statementOnly: Set<String> = Set(list("INTO, INTO OUTFILE"))
     static let afterOutput: [String] = list("FROM, AS, INTO, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT") + setOperations
     static let afterSource: [String] = list("WHERE") + joinPhrases + list("GROUP BY, ORDER BY, LIMIT, HAVING, WINDOW") + queryEnd
     static let afterWhere: [String] = list("GROUP BY, ORDER BY, LIMIT, HAVING, WINDOW") + queryEnd
     static let afterGroupBy: [String] = list("HAVING, ORDER BY, LIMIT, WITH ROLLUP, WINDOW") + queryEnd
     static let afterHaving: [String] = list("ORDER BY, LIMIT, WINDOW") + queryEnd
     static let afterWindow: [String] = list("ORDER BY, LIMIT") + queryEnd
-    static let afterOrderBy: [String] = list("LIMIT") + queryEnd
-    static let afterLimit: [String] = list("OFFSET") + queryEnd
-    static let afterOffset: [String] = queryEnd
+    static let afterOrderBy: [String] = list("LIMIT") + sortedEnd
+    static let afterLimit: [String] = list("OFFSET") + sortedEnd
+    static let afterOffset: [String] = sortedEnd
     /// After a query that is an operand of a set operation, or the whole of one.
     static let afterQuery: [String] = setOperations + list("ORDER BY, LIMIT")
-    static let afterCommonTables: [String] = list("SELECT, UPDATE, DELETE FROM, INSERT INTO, VALUES, TABLE")
+    static let afterCommonTables: [String] = list("SELECT, UPDATE, DELETE FROM, VALUES, TABLE")
+    /// After INTO, where the FROM clause is still to come.
+    static let afterInto: [String] = list("FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT") + locking
 
     // MARK: Changes
 
     static let insertPrefixes: [String] = list("INTO, IGNORE INTO, IGNORE, LOW_PRIORITY, HIGH_PRIORITY, DELAYED")
+    static let replacePrefixes: [String] = list("INTO, LOW_PRIORITY, DELAYED")
     static let insertModifierWords: Set<String> = words("DELAYED HIGH_PRIORITY IGNORE LOW_PRIORITY QUICK")
     static let afterInsertTarget: [String] = list("VALUES, SELECT, SET, WITH, TABLE, PARTITION")
     static let afterInsertColumns: [String] = list("VALUES, SELECT, WITH, TABLE")
@@ -241,15 +295,37 @@ enum CompletionKeywords {
     static let deletePrefixes: [String] = list("FROM, LOW_PRIORITY, QUICK, IGNORE")
     static let afterDeleteSource: [String] = list("WHERE, USING, ORDER BY, LIMIT, RETURNING")
     static let afterChangeWhere: [String] = list("ORDER BY, LIMIT")
-    static let loadClauses = KeywordPhrases("""
-    LOW_PRIORITY, CONCURRENT, LOCAL, INFILE, REPLACE, IGNORE, INTO TABLE, PARTITION, CHARACTER SET, FIELDS TERMINATED BY, \
-    FIELDS ENCLOSED BY, FIELDS OPTIONALLY ENCLOSED BY, FIELDS ESCAPED BY, COLUMNS TERMINATED BY, TERMINATED BY, ENCLOSED BY, \
-    OPTIONALLY ENCLOSED BY, ESCAPED BY, LINES TERMINATED BY, LINES STARTING BY, STARTING BY, IGNORE 1 LINES, LINES, ROWS, SET
-    """)
+    static let loadPrefixes = KeywordPhrases("INFILE, LOCAL, LOW_PRIORITY, CONCURRENT")
+    static let intoTable = KeywordPhrases("INTO TABLE")
+    static let rowFormatStarts: [String] = rowFormatOptions.texts.filter { $0.hasPrefix("FIELDS") || $0.hasPrefix("LINES") }
 
     // MARK: Statements
 
     static let statementStarters: [String] = SQLKeywords.statementStarters
+    /// In the body of a routine or trigger: what only a body has, and the statements it mostly consists of.
+    static let bodyStarters: [String] = list("""
+    SELECT, INSERT INTO, UPDATE, DELETE FROM, SET, CALL, IF, CASE, WHILE, LOOP, REPEAT, BEGIN, RETURN, LEAVE, ITERATE, OPEN, FETCH, CLOSE, \
+    SIGNAL SQLSTATE, RESIGNAL, GET DIAGNOSTICS
+    """)
+    /// What procedures and events can run besides; triggers and functions, parts of a statement, cannot.
+    static let procedureStarters: [String] = statementStarters.filter { (starter: String) -> Bool in
+        !bodyStarters.contains(starter) && !["USE", "LOCK TABLES", "UNLOCK TABLES"].contains(starter)
+    }
+    static let functionStarters: [String] = list("WITH, REPLACE INTO")
+    /// Statements that enclose others and end with END and their name.
+    static let compounds: [String] = list("IF, CASE, WHILE, LOOP, REPEAT")
+    /// After a statement inside one of them, or in BEGIN.
+    static let bodyClosers: [String: [String]] = [
+        "BEGIN": list("END"), "BEGIN HANDLER": list("END"), "IF": list("ELSEIF, ELSE, END IF"), "CASE": list("WHEN, ELSE, END CASE"), "WHILE": list("END WHILE"),
+        "LOOP": list("END LOOP"), "REPEAT": list("UNTIL"), "IF ELSE": list("END IF"), "CASE ELSE": list("END CASE"),
+    ]
+    /// After the condition of one of them.
+    static let bodyFollowers: [String: [String]] = [
+        "IF": list("THEN"), "ELSEIF": list("THEN"), "WHEN": list("THEN"), "WHILE": list("DO"), "CASE": list("WHEN"),
+        "UNTIL": list("END REPEAT"),
+    ]
+    /// After `label:`.
+    static let labelled: [String] = list("BEGIN, LOOP, REPEAT, WHILE")
     static let explainable: [String] = list("""
     SELECT, WITH, INSERT INTO, REPLACE INTO, UPDATE, DELETE FROM, TABLE, ANALYZE, FORMAT=TREE, FORMAT=JSON, FORMAT=TRADITIONAL, \
     FOR CONNECTION
@@ -259,8 +335,8 @@ enum CompletionKeywords {
 
     static let showTargets = KeywordPhrases(SQLKeywords.showTargets + list("""
     COLUMNS IN, FULL COLUMNS IN, FIELDS FROM, INDEXES FROM, KEYS FROM, INDEX IN, CREATE DATABASE, CREATE USER, SCHEMAS, \
-    EXTENDED COLUMNS FROM, COUNT, STORAGE ENGINES, ENGINE, FULL TRIGGERS, PROCEDURE CODE, FUNCTION CODE, PROFILE, BINLOG EVENTS, \
-    RELAYLOG EVENTS, SLAVE HOSTS, TRIGGER, EVENT, SESSION STATUS, LOCAL VARIABLES, CREATE SCHEMA, CREATE SEQUENCE, INDEX STATISTICS
+    EXTENDED COLUMNS FROM, STORAGE ENGINES, ENGINE, FULL TRIGGERS, PROCEDURE CODE, FUNCTION CODE, PROFILE, BINLOG EVENTS, \
+    RELAYLOG EVENTS, SLAVE HOSTS, SESSION STATUS, LOCAL VARIABLES, CREATE SCHEMA, CREATE SEQUENCE
     """))
     /// What `SHOW … FROM db` lists of a database.
     static let showsOfDatabase: Set<String> = Set(list("""
@@ -268,10 +344,9 @@ enum CompletionKeywords {
     """))
     static let showsWithFilter: Set<String> = Set(list("""
     DATABASES, SCHEMAS, VARIABLES, GLOBAL VARIABLES, SESSION VARIABLES, LOCAL VARIABLES, STATUS, GLOBAL STATUS, SESSION STATUS, \
-    PROCEDURE STATUS, FUNCTION STATUS, CHARACTER SET, COLLATION, INDEX STATISTICS
+    PROCEDURE STATUS, FUNCTION STATUS, CHARACTER SET, COLLATION
     """))
     static let showFilters: [String] = list("LIKE, WHERE")
-    static let showDatabases: [String] = list("FROM, IN, LIKE, WHERE")
     static let engineReports: [String] = list("STATUS, MUTEX, LOGS")
 
     static let setScopes = KeywordPhrases("""
@@ -280,6 +355,8 @@ enum CompletionKeywords {
     GLOBAL TRANSACTION ISOLATION LEVEL, GLOBAL TRANSACTION READ ONLY, GLOBAL TRANSACTION READ WRITE, PERSIST, PERSIST_ONLY, LOCAL, \
     PASSWORD, CHARSET, DEFAULT ROLE, ROLE, STATEMENT
     """)
+    /// After the first of several settings.
+    static let listedSetScopes = KeywordPhrases("SESSION, GLOBAL, NAMES, CHARACTER SET, PERSIST, PERSIST_ONLY, LOCAL, CHARSET")
     static let isolationLevels = KeywordPhrases("REPEATABLE READ, READ COMMITTED, READ UNCOMMITTED, SERIALIZABLE")
     static let settingValues: [String] = list("DEFAULT, ON, OFF, NULL")
     /// Reserved words that are values of variables.
@@ -315,10 +392,12 @@ enum CompletionKeywords {
     EVENT, CREATE ROUTINE, ALTER ROUTINE, CREATE TEMPORARY TABLES, LOCK TABLES, USAGE, PROCESS, RELOAD, SHUTDOWN, SUPER, FILE, \
     SHOW DATABASES, REPLICATION CLIENT, REPLICATION SLAVE, CREATE USER, CREATE ROLE, DROP ROLE, GRANT OPTION, PROXY
     """)
+    /// After the first of several privileges.
+    static let listedPrivileges: [String] = privileges.texts.filter { !["ALL", "ALL PRIVILEGES", "PROXY"].contains($0) }
     static let grantObjects: [String] = list("TABLE, FUNCTION, PROCEDURE")
-    static let afterGrantObject: [String] = list("TO")
-    static let afterRevokeObject: [String] = list("FROM")
-    static let grantOptions = KeywordPhrases("WITH GRANT OPTION, WITH ADMIN OPTION, AS, REQUIRE SSL")
+    static let privilegeGrantOptions: [String] = list("WITH GRANT OPTION, AS, REQUIRE SSL")
+    static let roleGrantOptions: [String] = list("WITH ADMIN OPTION")
+    static let grantOptions = KeywordPhrases(privilegeGrantOptions + roleGrantOptions)
 
     // MARK: Definitions
 
@@ -327,13 +406,22 @@ enum CompletionKeywords {
     OR REPLACE TABLE, OR REPLACE, TABLE IF NOT EXISTS, DATABASE IF NOT EXISTS, SCHEMA, SCHEMA IF NOT EXISTS, TEMPORARY TABLE IF NOT EXISTS, \
     VIEW IF NOT EXISTS, EVENT IF NOT EXISTS, TRIGGER IF NOT EXISTS, PROCEDURE IF NOT EXISTS, FUNCTION IF NOT EXISTS, USER IF NOT EXISTS, \
     ROLE IF NOT EXISTS, INDEX IF NOT EXISTS, FULLTEXT INDEX, SPATIAL INDEX, SEQUENCE, SERVER, TABLESPACE, AGGREGATE FUNCTION, DEFINER, \
-    ALGORITHM, SQL SECURITY DEFINER, SQL SECURITY INVOKER, ONLINE INDEX, UNIQUE, FULLTEXT, SPATIAL, TEMPORARY
+    ALGORITHM, SQL SECURITY DEFINER, SQL SECURITY INVOKER, UNIQUE, FULLTEXT, SPATIAL, TEMPORARY
     """)
     /// Words before the kind of object in CREATE and DROP.
-    static let objectModifiers: Set<String> = words("AGGREGATE FULLTEXT ONLINE OR REPLACE SPATIAL TEMPORARY UNIQUE")
+    static let objectModifiers: Set<String> = words("AGGREGATE FULLTEXT OR REPLACE SPATIAL TEMPORARY UNIQUE")
     static let viewAlgorithms: [String] = list("MERGE, TEMPTABLE, UNDEFINED")
-    static let afterDefinitionPrefix: [String] = list("""
-    VIEW, TABLE, PROCEDURE, FUNCTION, TRIGGER, EVENT, ALGORITHM, DEFINER, SQL SECURITY DEFINER, SQL SECURITY INVOKER
+    static let security = KeywordPhrases("SQL SECURITY DEFINER, SQL SECURITY INVOKER")
+    static let views = KeywordPhrases("VIEW")
+    /// What has a definer.
+    static let definedObjects = KeywordPhrases("""
+    VIEW, PROCEDURE, FUNCTION, TRIGGER, EVENT, PROCEDURE IF NOT EXISTS, FUNCTION IF NOT EXISTS, TRIGGER IF NOT EXISTS, EVENT IF NOT EXISTS, \
+    AGGREGATE FUNCTION
+    """)
+    static let alteredDefinitions = KeywordPhrases("VIEW, EVENT")
+    /// After OR REPLACE. MySQL replaces views only.
+    static let replacedObjects = KeywordPhrases("""
+    VIEW, TABLE, PROCEDURE, FUNCTION, TRIGGER, EVENT, INDEX, UNIQUE INDEX, DATABASE, USER, ROLE, SEQUENCE, TEMPORARY TABLE
     """)
     static let alterObjects = KeywordPhrases("""
     TABLE, DATABASE, VIEW, EVENT, PROCEDURE, FUNCTION, USER, SCHEMA, SEQUENCE, SERVER, TABLESPACE, INSTANCE, IGNORE TABLE, ONLINE TABLE, \
@@ -350,13 +438,19 @@ enum CompletionKeywords {
     static let renameObjects = KeywordPhrases("TABLE, TABLES, USER")
     static let indexMethods = KeywordPhrases("BTREE, HASH, RTREE")
     static let afterIndexName: [String] = list("ON, USING BTREE, USING HASH")
-    static let indexOptions: [String] = list("""
-    USING BTREE, USING HASH, COMMENT, VISIBLE, INVISIBLE, KEY_BLOCK_SIZE, WITH PARSER, ALGORITHM, LOCK
+    static let indexMethodOptions: [String] = list("USING BTREE, USING HASH")
+    static let indexOptions: [String] = list("COMMENT, VISIBLE, INVISIBLE, KEY_BLOCK_SIZE")
+    /// Of CREATE INDEX and DROP INDEX, after the index's own.
+    static let indexStatementOptions: [String] = list("ALGORITHM, LOCK")
+    static let allIndexOptions = KeywordPhrases("""
+    USING BTREE, USING HASH, USING RTREE, WITH PARSER, COMMENT, VISIBLE, INVISIBLE, KEY_BLOCK_SIZE, ALGORITHM, LOCK
     """)
+    static let indexOptionsWithValue: Set<String> = Set(list("WITH PARSER, COMMENT, KEY_BLOCK_SIZE, ALGORITHM, LOCK"))
     static let characterSetOption = KeywordPhrases("CHARACTER SET, CHARSET")
     static let databaseOptions = KeywordPhrases("""
-    CHARACTER SET, COLLATE, DEFAULT CHARACTER SET, DEFAULT COLLATE, CHARSET, DEFAULT CHARSET, ENCRYPTION, READ ONLY, COMMENT
+    CHARACTER SET, COLLATE, DEFAULT CHARACTER SET, DEFAULT COLLATE, CHARSET, DEFAULT CHARSET, ENCRYPTION, COMMENT
     """)
+    static let alteredDatabaseOptions = KeywordPhrases(databaseOptions.texts + ["READ ONLY"])
     static let triggerTimes = KeywordPhrases("""
     BEFORE INSERT ON, BEFORE UPDATE ON, BEFORE DELETE ON, AFTER INSERT ON, AFTER UPDATE ON, AFTER DELETE ON
     """)
@@ -364,44 +458,57 @@ enum CompletionKeywords {
     static let triggerOrders = KeywordPhrases("FOLLOWS, PRECEDES")
     static let checkOptions = KeywordPhrases("WITH CHECK OPTION, WITH CASCADED CHECK OPTION, WITH LOCAL CHECK OPTION")
     static let routineOptions = KeywordPhrases("""
-    BEGIN, DETERMINISTIC, NOT DETERMINISTIC, READS SQL DATA, MODIFIES SQL DATA, NO SQL, CONTAINS SQL, SQL SECURITY DEFINER, \
-    SQL SECURITY INVOKER, COMMENT, LANGUAGE SQL, RETURN, RETURNS
+    DETERMINISTIC, NOT DETERMINISTIC, READS SQL DATA, MODIFIES SQL DATA, NO SQL, CONTAINS SQL, SQL SECURITY DEFINER, \
+    SQL SECURITY INVOKER, COMMENT, LANGUAGE SQL
     """)
+    static let alteredRoutineOptions = KeywordPhrases(routineOptions.texts.filter { !$0.hasSuffix("DETERMINISTIC") })
     static let parameterModes: Set<String> = words("IN INOUT OUT")
     static let parameterModeList: [String] = list("IN, OUT, INOUT")
     static let eventOptions = KeywordPhrases("""
-    ON SCHEDULE EVERY, ON SCHEDULE AT, ON COMPLETION PRESERVE, ON COMPLETION NOT PRESERVE, RENAME TO, ENABLE, DISABLE, \
-    DISABLE ON SLAVE, DISABLE ON REPLICA, COMMENT, STARTS, ENDS, DO
+    ON SCHEDULE EVERY, ON SCHEDULE AT, STARTS, ENDS, ON COMPLETION PRESERVE, ON COMPLETION NOT PRESERVE, RENAME TO, ENABLE, DISABLE, \
+    DISABLE ON SLAVE, DISABLE ON REPLICA, COMMENT, DO
     """)
 
     /// What a definition in `CREATE TABLE t (` may start with besides a column's name.
     static let tableElements = KeywordPhrases("""
     PRIMARY KEY, INDEX, KEY, UNIQUE KEY, UNIQUE INDEX, UNIQUE, FOREIGN KEY, CONSTRAINT, CHECK, FULLTEXT INDEX, FULLTEXT KEY, FULLTEXT, \
-    SPATIAL INDEX, SPATIAL KEY, SPATIAL, LIKE, PERIOD FOR SYSTEM_TIME
+    SPATIAL INDEX, SPATIAL KEY, SPATIAL, PERIOD FOR SYSTEM_TIME
     """)
+    /// The same before any column; `(LIKE other)` is a whole definition.
+    static let firstTableElements: [String] = tableElements.texts.map { $0.hasPrefix("PERIOD") ? "LIKE" : $0 }
     static let constraints = KeywordPhrases("PRIMARY KEY, UNIQUE KEY, UNIQUE INDEX, UNIQUE, FOREIGN KEY, CHECK")
     static let columnAttributes = KeywordPhrases("""
     NOT NULL, DEFAULT, COMMENT, AUTO_INCREMENT, PRIMARY KEY, UNIQUE KEY, UNSIGNED, NULL, COLLATE, CHARACTER SET, \
     ON UPDATE CURRENT_TIMESTAMP, DEFAULT CURRENT_TIMESTAMP, GENERATED ALWAYS AS, AS, STORED, VIRTUAL, UNIQUE, KEY, CHARSET, \
     REFERENCES, CHECK, CONSTRAINT, INVISIBLE, VISIBLE, ZEROFILL, SIGNED, BINARY, COLUMN_FORMAT, STORAGE, SRID, PERSISTENT, \
-    ENFORCED, NOT ENFORCED, ON DELETE, ON UPDATE, MATCH, WITH SYSTEM VERSIONING, WITHOUT SYSTEM VERSIONING
+    ENFORCED, NOT ENFORCED, ON UPDATE, WITH SYSTEM VERSIONING, WITHOUT SYSTEM VERSIONING
     """)
+    /// After `AS (expression)` of a column.
+    static let generatedKinds: [String] = list("STORED, VIRTUAL, PERSISTENT")
+    /// After `CHECK (condition)`.
+    static let enforcements: [String] = list("NOT ENFORCED, ENFORCED")
+    static let enforcement = KeywordPhrases(enforcements)
     static let columnPlaces: [String] = list("AFTER, FIRST")
     static let columnDefaults: [String] = list("NULL, CURRENT_TIMESTAMP, TRUE, FALSE")
+    static let alterColumnDefaults: [String] = list("NULL, TRUE, FALSE")
     static let referenceOptions = KeywordPhrases("ON DELETE, ON UPDATE, MATCH FULL, MATCH PARTIAL, MATCH SIMPLE")
     static let referenceActions = KeywordPhrases("CASCADE, SET NULL, RESTRICT, NO ACTION, SET DEFAULT")
     static let tableOptions = KeywordPhrases("""
-    ENGINE, DEFAULT CHARSET, COLLATE, COMMENT, AUTO_INCREMENT, ROW_FORMAT, PARTITION BY, CHARACTER SET, CHARSET, DEFAULT CHARACTER SET, \
-    DEFAULT COLLATE, AS, SELECT, KEY_BLOCK_SIZE, COMPRESSION, ENCRYPTION, MAX_ROWS, MIN_ROWS, AVG_ROW_LENGTH, CHECKSUM, \
-    DATA DIRECTORY, INDEX DIRECTORY, DELAY_KEY_WRITE, INSERT_METHOD, PACK_KEYS, STATS_AUTO_RECALC, STATS_PERSISTENT, \
-    STATS_SAMPLE_PAGES, TABLESPACE, UNION, IGNORE, REPLACE, WITH SYSTEM VERSIONING, TRANSACTIONAL, PAGE_CHECKSUM, AUTOEXTEND_SIZE
+    ENGINE, DEFAULT CHARSET, COLLATE, COMMENT, AUTO_INCREMENT, ROW_FORMAT, CHARACTER SET, CHARSET, DEFAULT CHARACTER SET, \
+    DEFAULT COLLATE, KEY_BLOCK_SIZE, COMPRESSION, ENCRYPTION, MAX_ROWS, MIN_ROWS, AVG_ROW_LENGTH, CHECKSUM, DATA DIRECTORY, \
+    INDEX DIRECTORY, DELAY_KEY_WRITE, INSERT_METHOD, PACK_KEYS, STATS_AUTO_RECALC, STATS_PERSISTENT, STATS_SAMPLE_PAGES, TABLESPACE, \
+    UNION, WITH SYSTEM VERSIONING, TRANSACTIONAL, PAGE_CHECKSUM, AUTOEXTEND_SIZE
     """)
+    /// What may end a CREATE TABLE.
+    static let tableTail: [String] = list("PARTITION BY") + tableQuery
+    static let tableQuery: [String] = list("AS, SELECT, IGNORE, REPLACE")
     static let rowFormats: [String] = list("DYNAMIC, COMPACT, COMPRESSED, REDUNDANT, FIXED, PAGE, DEFAULT")
     static let partitionings = KeywordPhrases("""
-    RANGE, RANGE COLUMNS, LIST, LIST COLUMNS, HASH, KEY, LINEAR HASH, LINEAR KEY, SYSTEM_TIME, PARTITIONS, SUBPARTITION BY, SUBPARTITIONS
+    RANGE, RANGE COLUMNS, LIST, LIST COLUMNS, HASH, KEY, LINEAR HASH, LINEAR KEY, SYSTEM_TIME
     """)
-    static let partitionDefinitions: [String] = list("PARTITION")
-    static let partitionValues = KeywordPhrases("VALUES LESS THAN MAXVALUE, VALUES LESS THAN, VALUES IN, ENGINE, COMMENT")
+    static let subpartitionings = KeywordPhrases("HASH, KEY, LINEAR HASH, LINEAR KEY")
+    static let partitionValues = KeywordPhrases("VALUES LESS THAN, VALUES LESS THAN MAXVALUE, VALUES IN")
+    static let partitionOptions = KeywordPhrases("ENGINE, COMMENT, DATA DIRECTORY, INDEX DIRECTORY, MAX_ROWS, MIN_ROWS, TABLESPACE")
 
     static let alterTableActions = KeywordPhrases("""
     ADD COLUMN, DROP COLUMN, MODIFY COLUMN, CHANGE COLUMN, RENAME COLUMN, ADD INDEX, ADD UNIQUE INDEX, ADD PRIMARY KEY, ADD FOREIGN KEY, \
@@ -415,14 +522,21 @@ enum CompletionKeywords {
     CHANGE COLUMN IF EXISTS, ADD INDEX IF NOT EXISTS, DROP INDEX IF EXISTS, ADD KEY IF NOT EXISTS, DROP FOREIGN KEY IF EXISTS, \
     DROP CONSTRAINT IF EXISTS
     """)
+    /// Those that are the whole of an ALTER TABLE.
+    static let loneAlterations: Set<String> = Set(alterTableActions.texts.filter { (action: String) -> Bool in
+        action.hasSuffix("PARTITION") || action.hasSuffix("TABLESPACE") || action == "REMOVE PARTITIONING"
+    })
     static let alterColumnActions = KeywordPhrases("SET DEFAULT, DROP DEFAULT, SET VISIBLE, SET INVISIBLE")
     static let alterIndexActions: [String] = list("VISIBLE, INVISIBLE")
     static let alterAlgorithms: [String] = list("INSTANT, INPLACE, COPY, DEFAULT, NOCOPY")
     static let alterLocks: [String] = list("NONE, SHARED, DEFAULT, EXCLUSIVE")
 
+    /// In their order; those from `mixedAccountOptions` on are in any.
     static let accountOptions = KeywordPhrases("""
-    IDENTIFIED BY, IDENTIFIED WITH, REQUIRE SSL, PASSWORD EXPIRE, ACCOUNT LOCK, ACCOUNT UNLOCK, DEFAULT ROLE
+    IDENTIFIED BY, IDENTIFIED WITH, DEFAULT ROLE, REQUIRE SSL, PASSWORD EXPIRE, ACCOUNT LOCK, ACCOUNT UNLOCK
     """)
+    static let mixedAccountOptions = 4
+    static let accountOptionsWithValue: Set<String> = Set(list("IDENTIFIED BY, IDENTIFIED WITH, DEFAULT ROLE"))
 }
 
 /// Phrases of a fixed grammar, with their words, to be matched word by word.
