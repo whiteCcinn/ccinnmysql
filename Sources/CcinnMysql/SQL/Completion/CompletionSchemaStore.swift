@@ -443,11 +443,14 @@ final class CompletionSchemaStore {
 
     /// A database that was dropped: it may be created again, with other tables.
     private func forget(_ database: String) {
+        counter &+= 1
+        if listedSince?[database] != nil { listedSince?[database] = counter }
         lists[database] = nil
         listFailures[database] = nil
         preloadedLists[database] = nil
         let cacheName = databases.cacheName(of: database)
         columns.invalidate(columns.columns.keys.filter { $0.database == cacheName })
+        columnLoads = columnLoads.filter { $0.key.database != cacheName }
         relationships.forget(database)
         schemaChanged()
     }

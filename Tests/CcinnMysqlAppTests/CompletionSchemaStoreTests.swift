@@ -440,6 +440,21 @@ struct CompletionSchemaChangeTests {
         #expect(harness.columns("crm", "leads") == ["id"], "a failure from before does not count either")
     }
 
+    // Dropped and created again at once: the list of databases never shows it gone.
+    @Test func columnsAskedBeforeADropAreNotKept() async {
+        await server.set("leads", [column("id")], in: "crm")
+        for sql in ["DROP DATABASE crm", "CREATE OR REPLACE DATABASE crm"] {
+            let harness = harness()
+            #expect(await loading(harness) {
+                harness.store.schemaDidChange(change(sql))
+                harness.store.schemaDidChange(change("CREATE DATABASE crm"))
+                harness.store.setDatabases(["shop", "crm"])
+            } == nil, "\(sql)")
+            await harness.store.load(columns: [key("leads", in: "crm")], databases: [], in: "shop").value
+            #expect(harness.columns("crm", "leads") == ["id"])
+        }
+    }
+
     @Test func columnsAreKeptWhenTheirDatabaseStays() async {
         await server.set("leads", [column("id")], in: "crm")
         let listed = harness()
