@@ -20,8 +20,7 @@ enum CompletionRanking {
     private static func rank(_ part: CompletionPart, index partIndex: Int, _ needle: CompletionNeedle, _ pool: CompletionPool,
                              quoted: Bool, into best: inout TopK.Selection<Ranked>) {
         let segment = part.segment
-        let usage = pool.usage[partIndex]
-        let showsUsage = !usage.isEmpty && !(needle.isEmpty && segment.keepsOrder)
+        let showsUsage = !pool.usage.isEmpty && !(needle.isEmpty && segment.keepsOrder)
         for index in segment.items.indices {
             var match = segment.keys.match(index, needle)
             guard match != .none else { continue }
@@ -37,8 +36,9 @@ enum CompletionRanking {
                     relevance = max(relevance, pool.wholeKeywordRelevance)
                 }
             }
-            let order = Ranked.order(match: min(match, part.bestMatch), relevance: relevance, usage: showsUsage ? usage[index] ?? 0 : 0,
-                                     kind: kind, length: needle.isEmpty ? 0 : segment.keys.range(at: index).count)
+            let order = Ranked.order(match: min(match, part.bestMatch), relevance: relevance,
+                                     usage: showsUsage ? pool.usage.bucket(ofHash: segment.keys.hash(at: index)) : 0, kind: kind,
+                                     length: needle.isEmpty ? 0 : segment.keys.range(at: index).count)
             best.insert(Ranked(order: order, part: partIndex, index: index))
         }
     }

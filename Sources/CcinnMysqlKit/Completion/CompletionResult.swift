@@ -7,8 +7,8 @@ import MySQLKit
 /// 2. puts the caret at `caretOffset` in it (its end when `nil`);
 /// 3. with `trailingSpace`, makes sure a space follows: types one unless whitespace follows already (then the caret goes
 ///    after that whitespace's first character);
-/// 4. with `continues`, asks the engine again at the caret as if a name had been started there, so the list for the next
-///    name shows at once.
+/// 4. with `continues`, asks the engine again at the caret as if its last character, the space or the dot, had just been
+///    typed: after `FROM ` and `shop.` the list for the next name shows at once, after `WHERE ` as its `autoOpen` says.
 public struct CompletionItem: Sendable, Hashable, Identifiable {
     /// In the order equal matches are listed.
     public enum Kind: Int, Sendable, Hashable {
@@ -39,8 +39,8 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
     public let relevance: Int
     /// Where the caret goes in `insertText` (UTF-16, 0 … its length), its end when `nil`: between a function's parentheses.
     public let caretOffset: Int?
-    /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again at the caret, after the
-    /// trailing space if there is one.
+    /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again, after the trailing
+    /// space if there is one.
     public let continues: Bool
     /// The word that comes next needs a space (`FROM`, `AND`): the editor adds it unless one follows. Never with
     /// `caretOffset`.

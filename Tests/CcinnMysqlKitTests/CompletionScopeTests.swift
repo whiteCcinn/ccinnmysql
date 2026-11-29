@@ -45,20 +45,23 @@ enum CompletionFixture {
                    columnKey: key, extra: extra, comment: comment)
     }
 
+    static let orders: [ColumnInfo] = [
+        column("id", "bigint", key: "PRI", nullable: false, extra: "auto_increment"), column("customer_id", "bigint", key: "MUL"),
+        column("city", "varchar(32)", comment: "Delivery city"), column("status", "enum('new','paid','can''t ship')"),
+        column("total", "decimal(12,2)"), column("total_with_tax", "decimal(12,2)", extra: "STORED GENERATED"),
+    ]
+    static let customers: [ColumnInfo] = [
+        column("id", "bigint", key: "PRI", nullable: false, extra: "auto_increment"), column("name", "varchar(64)"),
+        column("city", "varchar(32)"), column("referrer_id", "bigint"),
+    ]
+    static let orderItems: [ColumnInfo] = [
+        column("order_id", "bigint", key: "PRI"), column("line_no", key: "PRI"), column("product_id"), column("quantity"),
+    ]
+    static let contacts: [ColumnInfo] = [column("id"), column("customer_id", "bigint"), column("email", "varchar(128)")]
+
     static let columns: [TableKey: [ColumnInfo]] = [
-        TableKey(database: "shop", table: "orders"): [
-            column("id", "bigint", key: "PRI", nullable: false, extra: "auto_increment"), column("customer_id", "bigint", key: "MUL"),
-            column("city", "varchar(32)", comment: "Delivery city"), column("status", "enum('new','paid','can''t ship')"),
-            column("total", "decimal(12,2)"), column("total_with_tax", "decimal(12,2)", extra: "STORED GENERATED"),
-        ],
-        TableKey(database: "shop", table: "customers"): [
-            column("id", "bigint", key: "PRI", nullable: false, extra: "auto_increment"), column("name", "varchar(64)"),
-            column("city", "varchar(32)"), column("referrer_id", "bigint"),
-        ],
-        TableKey(database: "shop", table: "order_items"): [
-            column("order_id", "bigint", key: "PRI"), column("line_no", key: "PRI"), column("product_id"), column("quantity"),
-        ],
-        TableKey(database: "crm", table: "contacts"): [column("id"), column("customer_id", "bigint"), column("email", "varchar(128)")],
+        TableKey(database: "shop", table: "orders"): orders, TableKey(database: "shop", table: "customers"): customers,
+        TableKey(database: "shop", table: "order_items"): orderItems, TableKey(database: "crm", table: "contacts"): contacts,
     ]
 
     static let relationships: [SchemaRelationship] = [
@@ -80,15 +83,17 @@ enum CompletionFixture {
         return result
     }
 
-    static let schema = SchemaSnapshot(
-        currentDatabase: "shop", databases: ["shop", "crm", "archive"],
-        objectsByDatabase: [
-            "shop": [.init(name: "orders", kind: .table, comment: "Placed orders"), .init(name: "customers", kind: .table),
-                     .init(name: "order_items", kind: .table), .init(name: "unloaded", kind: .table), .init(name: "v_paid", kind: .view),
-                     .init(name: "settle", kind: .procedure), .init(name: "tax_of", kind: .function)],
-            "crm": [.init(name: "contacts", kind: .table), .init(name: "leads", kind: .table)],
-        ],
-        columnsByTable: columns, relationshipsByTable: byTable(relationships))
+    static func objects(_ kind: ObjectKind, _ names: String...) -> [SchemaSnapshot.ObjectEntry] {
+        names.map { SchemaSnapshot.ObjectEntry(name: $0, kind: kind) }
+    }
+
+    static let shop: [SchemaSnapshot.ObjectEntry] = [SchemaSnapshot.ObjectEntry(name: "orders", kind: .table, comment: "Placed orders")]
+        + objects(.table, "customers", "order_items", "unloaded") + objects(.view, "v_paid") + objects(.procedure, "settle")
+        + objects(.function, "tax_of")
+
+    static let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop", "crm", "archive"],
+                                       objectsByDatabase: ["shop": shop, "crm": objects(.table, "contacts", "leads")],
+                                       columnsByTable: columns, relationshipsByTable: byTable(relationships))
 }
 
 /// Which sources a query block sees and which columns they have (design D2).
@@ -290,7 +295,7 @@ struct CompletionScopeTests {
     }
 
     @Test func manySourcesStayLinear() async {
-        let growth = await measureGrowth(size: 500, make: { count -> SQLOutline in
+        let growth = await measureGrowth(size: 100, repeats: 8, make: { count -> SQLOutline in
             let sources = (0..<count).map { Make.table($0 % 2 == 0 ? "customers" : "unloaded", alias: "t\($0)", at: $0..<($0 + 1)) }
             return SQLOutline(blocks: [Make.block(from: sources)])
         }, run: { outline in

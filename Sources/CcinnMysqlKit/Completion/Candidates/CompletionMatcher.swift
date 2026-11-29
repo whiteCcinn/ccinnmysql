@@ -41,12 +41,15 @@ struct CompletionKeys: Sendable {
     private var ends: [Int] = []
     /// Which letters each label has, to turn most labels away with one comparison.
     private var letters: [UInt64] = []
+    /// One number per label, to look its usage up by.
+    private var hashes: [UInt64] = []
 
     var count: Int { ends.count }
 
     mutating func reserve(labels: Int, bytes byteCount: Int) {
         ends.reserveCapacity(labels)
         letters.reserveCapacity(labels)
+        hashes.reserveCapacity(labels)
         bytes.reserveCapacity(byteCount)
         startsWord.reserveCapacity(byteCount)
     }
@@ -56,7 +59,11 @@ struct CompletionKeys: Sendable {
         CompletionLetters.append(label, to: &bytes, startsWord: &startsWord)
         ends.append(bytes.count)
         letters.append(CompletionLetters.mask(of: bytes[start...]))
+        hashes.append(CompletionLetters.hash(of: bytes[start...]))
     }
+
+    /// The same for equal labels, whatever their letter case.
+    func hash(at index: Int) -> UInt64 { hashes.indices.contains(index) ? hashes[index] : 0 }
 
     /// The bytes of label `index`; empty for an index out of range.
     func range(at index: Int) -> Range<Int> {
@@ -124,6 +131,13 @@ enum CompletionLetters {
         }
         offsets.append(position)
         return offsets
+    }
+
+    /// FNV-1a.
+    static func hash(of bytes: ArraySlice<UInt8>) -> UInt64 {
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in bytes { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01B3 }
+        return hash
     }
 
     /// One bit per ASCII letter and digit; other units share the remaining bits.

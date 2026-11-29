@@ -85,7 +85,8 @@ extension CandidateCollector {
         switch member {
         case let .table(role):
             guard let database = path.last else { return }
-            addObjects(of: database) { (index: SchemaIndex) -> [CompletionSegment] in role == .view ? [index.views] : [index.tables, index.views] }
+            let writer = tableWriter(role)
+            addObjects(of: database, writer) { (index: SchemaIndex) -> [CompletionSegment] in role == .view ? [index.views] : [index.tables, index.views] }
         case .procedure:
             guard let database = path.last else { return }
             addObjects(of: database) { (index: SchemaIndex) -> [CompletionSegment] in [index.procedures] }
@@ -94,12 +95,18 @@ extension CandidateCollector {
         }
     }
 
-    private mutating func addObjects(of database: String, _ segments: (SchemaIndex) -> [CompletionSegment]) {
+    private mutating func addObjects(of database: String, _ writer: TableWriter? = nil, _ segments: (SchemaIndex) -> [CompletionSegment]) {
         guard let index = schema.indexes[database.lowercased()] else {
             scope.needsDatabase(database)
             return
         }
-        for segment in segments(index) { add(segment, relevance: CompletionRelevance.table) }
+        for segment in segments(index) {
+            guard let writer else {
+                add(segment, relevance: CompletionRelevance.table)
+                continue
+            }
+            add(segment, relevance: CompletionRelevance.table, finish: { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item) })
+        }
     }
 
     /// The columns of what `path` names. An alias hides a database and a table of that name; a table of the statement

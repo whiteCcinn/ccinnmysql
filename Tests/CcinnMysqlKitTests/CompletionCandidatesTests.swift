@@ -250,6 +250,7 @@ struct CompletionCandidatesTests {
         #expect(Self.item("SELECT * FROM order_i| AS x", "order_items", options: options)?.insertText == "order_items")
         #expect(Self.item("SELECT * FROM order_i| WHERE 1", "order_items", options: options)?.insertText == "order_items oi")
         #expect(Self.item("UPDATE order_i|", "order_items", options: options)?.insertText == "order_items")
+        #expect(Self.item("SELECT * FROM crm.lea|", "leads", options: options)?.insertText == "leads l")
         #expect(Self.item("SELECT * FROM `order_i|`", "order_items", options: options)?.insertText == "`order_items` oi")
         #expect(Self.item("SELECT * FROM order_i|", "order_items")?.insertText == "order_items")
     }
@@ -343,16 +344,19 @@ struct CompletionCandidatesTests {
         #expect(Self.snippets("SELECT * FROM orders o, cus|").isEmpty, "a comma takes no condition")
     }
 
-    static let unrelated = SchemaSnapshot(
-        currentDatabase: "shop", databases: ["shop"],
-        objectsByDatabase: ["shop": ["orders", "customers", "shipments", "categories", "audit"].map { .init(name: $0, kind: .table) }],
-        columnsByTable: [
-            TableKey(database: "shop", table: "orders"): [CompletionFixture.column("id", key: "PRI"), CompletionFixture.column("customer_id"),
-                                                          CompletionFixture.column("status")],
-            TableKey(database: "shop", table: "customers"): [CompletionFixture.column("id", key: "PRI"), CompletionFixture.column("status")],
-            TableKey(database: "shop", table: "shipments"): [CompletionFixture.column("shipment_no", key: "PRI"), CompletionFixture.column("order_id")],
-            TableKey(database: "shop", table: "audit"): [CompletionFixture.column("shipment_no"), CompletionFixture.column("status")],
-        ])
+    static let unrelated: SchemaSnapshot = {
+        func key(_ table: String) -> TableKey { TableKey(database: "shop", table: table) }
+        func columns(_ key: String, _ names: String...) -> [ColumnInfo] {
+            [CompletionFixture.column(key, key: "PRI")] + names.map { CompletionFixture.column($0) }
+        }
+        var columnsByTable: [TableKey: [ColumnInfo]] = [:]
+        columnsByTable[key("orders")] = columns("id", "customer_id", "status")
+        columnsByTable[key("customers")] = columns("id", "status")
+        columnsByTable[key("shipments")] = columns("shipment_no", "order_id")
+        columnsByTable[key("audit")] = [CompletionFixture.column("shipment_no"), CompletionFixture.column("status")]
+        let objects = CompletionFixture.objects(.table, "orders", "customers", "shipments", "categories", "audit")
+        return SchemaSnapshot(currentDatabase: "shop", databases: ["shop"], objectsByDatabase: ["shop": objects], columnsByTable: columnsByTable)
+    }()
 
     @Test func namesStandInForRelationships() {
         let joins = Self.complete("SELECT * FROM orders o JOIN |", schema: Self.unrelated)
@@ -565,18 +569,24 @@ struct CompletionCandidatesTests {
 
     // MARK: Opening
 
-    @Test(arguments: [
-        ("SELECT * FROM |", CompletionAutoOpen.immediately), ("SELECT * FROM orders o JOIN |", .immediately), ("UPDATE |", .immediately),
-        ("CALL |", .immediately), ("USE |", .immediately), ("DESC |", .immediately), ("INSERT INTO |", .immediately),
-        ("SELECT * FROM orders WHERE |", .softly), ("SELECT * FROM orders WHERE id = 1 AND |", .softly), ("SELECT * FROM orders ORDER BY |", .softly),
-        ("SELECT * FROM orders ORDER BY id, |", .softly), ("SELECT | FROM orders", .softly), ("SELECT id, | FROM orders", .softly),
-        ("SELECT city FROM orders GROUP BY |", .softly), ("SELECT city FROM orders GROUP BY city HAVING |", .softly),
-        ("SELECT * FROM orders WHERE id = |", .whenTyping), ("SELECT * FROM orders WHERE id + |", .whenTyping), ("SELECT |", .whenTyping),
-        ("SELECT * FROM unloaded WHERE |", .whenTyping), ("SELECT * FROM orders |", .whenTyping), ("|", .whenTyping),
-        ("SELECT COUNT(|) FROM orders", .whenTyping), ("SELECT o.| FROM orders o", .whenTyping), ("SELECT 1 + | FROM orders", .whenTyping),
-    ])
-    func autoOpening(text: String, expected: CompletionAutoOpen) {
-        #expect(Self.complete(text).autoOpen == expected, "\(text)")
+    static let immediately = [
+        "SELECT * FROM |", "SELECT * FROM orders o JOIN |", "UPDATE |", "CALL |", "USE |", "DESC |", "INSERT INTO |",
+    ]
+    static let softly = [
+        "SELECT * FROM orders WHERE |", "SELECT * FROM orders WHERE id = 1 AND |", "SELECT * FROM orders ORDER BY |",
+        "SELECT * FROM orders ORDER BY id, |", "SELECT | FROM orders", "SELECT id, | FROM orders", "SELECT city FROM orders GROUP BY |",
+        "SELECT city FROM orders GROUP BY city HAVING |",
+    ]
+    static let whenTyping = [
+        "SELECT * FROM orders WHERE id = |", "SELECT * FROM orders WHERE id + |", "SELECT |", "SELECT * FROM unloaded WHERE |",
+        "SELECT * FROM orders |", "|", "SELECT COUNT(|) FROM orders", "SELECT o.| FROM orders o", "SELECT 1 + | FROM orders",
+        "RENAME TABLE orders TO |",
+    ]
+
+    @Test func listsOpenByThemselvesWhereANameIsExpected() {
+        for text in Self.immediately { #expect(Self.complete(text).autoOpen == .immediately, "\(text)") }
+        for text in Self.softly { #expect(Self.complete(text).autoOpen == .softly, "\(text)") }
+        for text in Self.whenTyping { #expect(Self.complete(text).autoOpen == .whenTyping, "\(text)") }
     }
 
     // MARK: Names at the cursor

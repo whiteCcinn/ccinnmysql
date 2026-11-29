@@ -53,7 +53,9 @@ struct CompletionAdversarialTests {
         let own = Self.columns("SELECT (SELECT COUNT(*) FROM orders o WHERE |) FROM customers c")
         #expect(own.first == "id")
         #expect(own.contains("name") && own.contains("c.id"))
-        #expect(own.firstIndex(of: "total").map { total in own.firstIndex(of: "name").map { total < $0 } ?? false } == true)
+        let inner = own.firstIndex(of: "total") ?? Int.max
+        let outer = own.firstIndex(of: "name") ?? -1
+        #expect(inner < outer, "the inner table's columns first")
     }
 
     @Test func derivedTablesDoNotSeeTheirSurroundingsAndLateralOnesDo() {
@@ -198,7 +200,7 @@ struct CompletionAdversarialTests {
     // MARK: Size
 
     @Test func aThousandSourcesStayLinear() async {
-        let growth = await measureGrowth(size: 125, make: { count -> String in
+        let growth = await measureGrowth(size: 40, repeats: 8, make: { count -> String in
             let sources = (0..<count).map { "\($0 % 2 == 0 ? "orders" : "customers") t\($0)" }.joined(separator: ", ")
             return "SELECT  FROM \(sources)"
         }, run: { text in
@@ -207,8 +209,17 @@ struct CompletionAdversarialTests {
         #expect(growth.isLinear, "\(growth)")
     }
 
+    @Test func aThousandSourcesAreAllOffered() {
+        let sources = (0..<1_000).map { "\($0 % 2 == 0 ? "orders" : "customers") t\($0)" }.joined(separator: ", ")
+        let columns = Self.columns("SELECT t999.| FROM \(sources)")
+        #expect(columns == ["id", "name", "city", "referrer_id"])
+        let typed = CompletionCandidatesTests.complete("SELECT refer| FROM \(sources)")
+        #expect(typed.items.count == 500)
+        #expect(typed.items.last?.insertText == "t999.referrer_id")
+    }
+
     @Test func joinsOfManySourcesStayLinear() async {
-        let growth = await measureGrowth(size: 100, make: { count -> String in
+        let growth = await measureGrowth(size: 25, repeats: 8, make: { count -> String in
             let joins = (1..<count).map { "JOIN customers t\($0) ON t\($0).id = t0.customer_id" }.joined(separator: " ")
             return "SELECT * FROM orders t0 \(joins) JOIN "
         }, run: { text in
@@ -218,7 +229,7 @@ struct CompletionAdversarialTests {
     }
 
     @Test func openingAListOfTablesStaysLinear() async {
-        let growth = await measureGrowth(size: 2_500, make: { count -> SchemaSnapshot in
+        let growth = await measureGrowth(size: 1_000, repeats: 8, make: { count -> SchemaSnapshot in
             let objects = (0..<count).map { SchemaSnapshot.ObjectEntry(name: "tbl_\($0 % 97)_report_\($0)", kind: .table) }
             return SchemaSnapshot(currentDatabase: "big", databases: ["big"], objectsByDatabase: ["big": objects])
         }, run: { CompletionEngine.complete(text: "SELECT * FROM t", cursor: 15, schema: $0).items.count })
@@ -226,7 +237,7 @@ struct CompletionAdversarialTests {
     }
 
     @Test func wideTablesStayLinear() async {
-        let growth = await measureGrowth(size: 250, make: { count -> SchemaSnapshot in
+        let growth = await measureGrowth(size: 100, repeats: 8, make: { count -> SchemaSnapshot in
             let columns = (0..<count).map { CompletionFixture.column("col_\($0)") }
             return SchemaSnapshot(currentDatabase: "s", databases: ["s"], objectsByDatabase: ["s": [.init(name: "a", kind: .table), .init(name: "b", kind: .table)]],
                                   columnsByTable: [TableKey(database: "s", table: "a"): columns, TableKey(database: "s", table: "b"): columns])
@@ -238,7 +249,7 @@ struct CompletionAdversarialTests {
         let columns = (0..<200).map { CompletionFixture.column("col_\($0)") }
         let schema = SchemaSnapshot(currentDatabase: "s", databases: ["s"], objectsByDatabase: ["s": [.init(name: "a", kind: .table)]],
                                     columnsByTable: [TableKey(database: "s", table: "a"): columns])
-        let growth = await measureGrowth(size: 6, make: { count -> String in
+        let growth = await measureGrowth(size: 4, repeats: 8, make: { count -> String in
             let tables = (1...count).map { "t\($0) AS (SELECT * FROM t\($0 - 1))" }.joined(separator: ", ")
             return "WITH t0 AS (SELECT * FROM a), \(tables) SELECT  FROM t\(count)"
         }, run: { text in

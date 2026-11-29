@@ -221,9 +221,9 @@ extension CandidateCollector {
     // MARK: Functions
 
     /// How a function goes in: in the statement's letter case, with parentheses unless they follow.
-    var functionFinish: @Sendable (CompletionItem, String) -> CompletionItem {
+    var functionFinish: CompletionPart.Finish {
         let isCall = context.isFollowedByCall
-        return { [letterCase] item, typed in
+        return { [letterCase] (item: CompletionItem, typed: String) -> CompletionItem in
             let item = isCall ? FunctionItems.name(of: item) : item
             guard letterCase.functions.isLower(typed: typed) else { return item }
             return item.with(label: item.label.lowercased(), insertText: item.insertText.lowercased())
@@ -251,7 +251,7 @@ extension CandidateCollector {
 
     mutating func addStoredFunctions(_ index: SchemaIndex) {
         let isCall = context.isFollowedByCall
-        add(index.functions, relevance: CompletionRelevance.storedFunction, finish: { [context] item, _ in
+        add(index.functions, relevance: CompletionRelevance.storedFunction, finish: { [context] (item: CompletionItem, _: String) -> CompletionItem in
             let name = item.with(insertText: context.written(item.label))
             return isCall ? name : FunctionItems.call(of: name, takesArguments: true)
         })

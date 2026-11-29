@@ -2,6 +2,9 @@ import Foundation
 
 /// A segment as one position offers it.
 struct CompletionPart: Sendable {
+    /// Writes a listed item as its position needs it, given the typed prefix.
+    typealias Finish = @Sendable (CompletionItem, String) -> CompletionItem
+
     let segment: CompletionSegment
     /// Added to every item's own relevance.
     var relevance = 0
@@ -13,8 +16,8 @@ struct CompletionPart: Sendable {
     var bestMatch = CompletionMatch.whole
     /// What stands before every label (`ads.`), which the typed letters are not matched with.
     var labelPrefix = ""
-    /// Writes a listed item as this position needs it, given the typed prefix: its qualifier, its letter case.
-    var finish: (@Sendable (CompletionItem, String) -> CompletionItem)?
+    /// Its qualifier, its letter case; `nil` where prepared items go in as they are.
+    var finish: Finish?
 
     init(_ segment: CompletionSegment, relevance: Int = 0) {
         self.segment = segment
@@ -22,12 +25,37 @@ struct CompletionPart: Sendable {
     }
 }
 
+/// How often names were used, in buckets, looked up by the hash of a label.
+struct CompletionUsageIndex: Sendable {
+    static let none = CompletionUsageIndex(.none)
+
+    private let buckets: [UInt64: Int]
+
+    init(_ usage: CompletionUsage) {
+        var buckets: [UInt64: Int] = [:]
+        buckets.reserveCapacity(usage.counts.count)
+        var bytes: [UInt8] = []
+        for (name, count) in usage.counts where count > 0 {
+            bytes.removeAll(keepingCapacity: true)
+            CompletionLetters.append(name, to: &bytes)
+            buckets[CompletionLetters.hash(of: bytes[...])] = Self.bucket(count)
+        }
+        self.buckets = buckets
+    }
+
+    var isEmpty: Bool { buckets.isEmpty }
+
+    func bucket(ofHash hash: UInt64) -> Int { buckets[hash] ?? 0 }
+
+    /// 1 for one use, 2 for two or three, 3 for four to seven, …: a few uses more or less change nothing.
+    private static func bucket(_ count: Int) -> Int { Int.bitWidth - max(count, 0).leadingZeroBitCount }
+}
+
 /// Every candidate for one cursor position: prepared segments shared with other requests and a small one of its own.
 /// Immutable; shared between a result and the results narrowed from it.
 final class CompletionPool: Sendable {
     let parts: [CompletionPart]
-    /// Per part, how often each used item was used, in buckets; items never used are absent.
-    let usage: [[Int: Int]]
+    let usage: CompletionUsageIndex
     /// What a keyword's whole name is worth: as much as any keyword here, so it stays the first of them.
     let wholeKeywordRelevance: Int
 
@@ -40,36 +68,8 @@ final class CompletionPool: Sendable {
     }
 
     init(parts: [CompletionPart], usage: CompletionUsage) {
-        let parts = parts.filter { !$0.segment.items.isEmpty }
-        self.parts = parts
-        self.usage = parts.map { Self.buckets(of: $0.segment, usage) }
-        var best = 0
-        for part in parts {
-            // Only small segments hold keywords.
-            guard part.segment.items.first?.kind == .keyword || part.segment.items.count <= Self.smallSegment else { continue }
-            for item in part.segment.items where item.kind == .keyword { best = max(best, item.relevance + part.relevance) }
-        }
-        wholeKeywordRelevance = best
+        self.parts = parts.filter { !$0.segment.items.isEmpty }
+        self.usage = usage.counts.isEmpty ? .none : CompletionUsageIndex(usage)
+        wholeKeywordRelevance = self.parts.compactMap { part in part.segment.keywordRelevance.map { $0 + part.relevance } }.max() ?? 0
     }
-
-    private static let smallSegment = 2_000
-
-    private static func buckets(of segment: CompletionSegment, _ usage: CompletionUsage) -> [Int: Int] {
-        guard !usage.counts.isEmpty else { return [:] }
-        var buckets: [Int: Int] = [:]
-        if segment.items.count > usage.counts.count, segment.findsByName {
-            for (name, count) in usage.counts {
-                if let index = segment.index(ofLowercased: name), count > 0 { buckets[index] = bucket(count) }
-            }
-        } else {
-            for (index, item) in segment.items.enumerated() {
-                let count = usage.weight(of: item.label)
-                if count > 0 { buckets[index] = bucket(count) }
-            }
-        }
-        return buckets
-    }
-
-    /// 1 for one use, 2 for two or three, 3 for four to seven, …: a few uses more or less change nothing.
-    private static func bucket(_ count: Int) -> Int { Int.bitWidth - max(count, 0).leadingZeroBitCount }
 }

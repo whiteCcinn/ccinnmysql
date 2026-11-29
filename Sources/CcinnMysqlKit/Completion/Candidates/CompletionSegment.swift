@@ -21,6 +21,8 @@ final class CompletionSegment: Sendable {
     let keepsOrder: Bool
     /// `index(named:)` finds its items.
     let findsByName: Bool
+    /// The highest relevance of its keywords, if it has any.
+    let keywordRelevance: Int?
     private let matchedParts: [Int: Range<Int>]
     private let indexByName: [String: Int]
 
@@ -65,6 +67,7 @@ final class CompletionSegment: Sendable {
         self.matchedParts = matchedParts
         self.keepsOrder = keepsOrder
         self.findsByName = findsByName
+        keywordRelevance = items.lazy.filter { $0.kind == .keyword }.map(\.relevance).max()
         var keys = CompletionKeys()
         keys.reserve(labels: items.count, bytes: items.reduce(0) { $0 + $1.label.utf8.count })
         for (index, item) in items.enumerated() {

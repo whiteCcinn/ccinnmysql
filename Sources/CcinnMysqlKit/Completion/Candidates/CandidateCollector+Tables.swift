@@ -7,8 +7,8 @@ extension CandidateCollector {
 
     mutating func addTables(_ role: CompletionPosition.TableRole) {
         autoOpen = .immediately
-        let writer = TableWriter(context: context, taken: addsAliases(role) ? takenNames : nil)
-        let finish: @Sendable (CompletionItem, String) -> CompletionItem = { item, _ in writer.written(item) }
+        let writer = tableWriter(role)
+        let finish: CompletionPart.Finish = { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item) }
         if role == .from || role == .join { addCommonTables(writer) }
         var boosts = TableBoosts()
         switch role {
@@ -49,7 +49,7 @@ extension CandidateCollector {
                 part.minimumPrefix = minimumPrefix
                 part.bestMatch = .laterWord
                 part.labelPrefix = index.database + "."
-                part.finish = { item, _ in writer.written(item, in: index.database) }
+                part.finish = { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item, in: index.database) }
                 parts.append(part)
             }
         }
@@ -71,8 +71,9 @@ extension CandidateCollector {
         }
     }
 
-    private func addsAliases(_ role: CompletionPosition.TableRole) -> Bool {
-        context.options.addsTableAliases && (role == .from || role == .join) && acceptsAlias
+    func tableWriter(_ role: CompletionPosition.TableRole) -> TableWriter {
+        let addsAliases = context.options.addsTableAliases && (role == .from || role == .join) && acceptsAlias
+        return TableWriter(context: context, taken: addsAliases ? takenNames : nil)
     }
 
     /// Nothing after the name is its alias or condition already.
@@ -137,12 +138,15 @@ extension CandidateCollector {
         }
     }
 
+    /// So many columns of the SELECT list tell which table it means.
+    private static let maxSelectedColumns = 8
+
     /// `SELECT city, total FROM |`: the tables that have those columns first.
     private func boostsForSelectedColumns() -> TableBoosts {
         var boosts = TableBoosts()
         var names = Set<String>()
         for output in context.block?.outputs ?? [] {
-            if case let .column(path) = output.value, let name = path.last, names.count < 32 { names.insert(name.lowercased()) }
+            if case let .column(path) = output.value, let name = path.last, names.count < Self.maxSelectedColumns { names.insert(name.lowercased()) }
         }
         guard !names.isEmpty, let index = schema.currentIndex else { return boosts }
         for entry in index.columnDirectory(schema.columnsByTable).entries {
@@ -229,7 +233,7 @@ extension CandidateCollector {
                                   continues: qualifying)
         }
         // Written above as this position needs them.
-        add(CompletionSegment(named: items), relevance: CompletionRelevance.database, finish: { item, _ in item })
+        add(CompletionSegment(named: items), relevance: CompletionRelevance.database, finish: { (item: CompletionItem, _: String) -> CompletionItem in item })
     }
 
     mutating func addProcedures() {

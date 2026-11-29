@@ -72,7 +72,7 @@ struct CandidateCollector {
 
     private var allParts: [CompletionPart] {
         var keywordPart = CompletionPart(CompletionSegment(keywords.map { CompletionCandidate($0) }))
-        keywordPart.finish = { [letterCase] item, typed in
+        keywordPart.finish = { [letterCase] (item: CompletionItem, typed: String) -> CompletionItem in
             guard letterCase.keywords.isLower(typed: typed) else { return item }
             return item.with(label: item.label.lowercased(), insertText: item.insertText.lowercased())
         }
@@ -87,7 +87,7 @@ struct CandidateCollector {
 
     /// `segment` as this position offers it.
     mutating func add(_ segment: CompletionSegment, relevance: Int, boosts: [Int: Int] = [:], minimumPrefix: Int = 0,
-                      finish: (@Sendable (CompletionItem, String) -> CompletionItem)? = nil) {
+                      finish: CompletionPart.Finish? = nil) {
         var part = CompletionPart(segment, relevance: relevance)
         part.boosts = boosts
         part.minimumPrefix = minimumPrefix
@@ -96,9 +96,11 @@ struct CandidateCollector {
     }
 
     /// Prepared names are quoted where they must be; a back-quoted name takes every one quoted.
-    private var quoting: (@Sendable (CompletionItem, String) -> CompletionItem)? {
+    private var quoting: CompletionPart.Finish? {
         guard context.isQuoted else { return nil }
-        return { item, _ in item.kind.isName ? item.with(insertText: SQLText.quoteIdentifier(item.label)) : item }
+        return { (item: CompletionItem, _: String) -> CompletionItem in
+            item.kind.isName ? item.with(insertText: SQLText.quoteIdentifier(item.label)) : item
+        }
     }
 
     var hasColumnsOrSnippets: Bool { own.contains { $0.item.kind == .column || $0.item.kind == .snippet } }
