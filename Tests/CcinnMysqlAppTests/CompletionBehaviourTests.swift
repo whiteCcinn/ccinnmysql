@@ -158,6 +158,73 @@ extension CompletionPopupTests {
         #expect(harness.panel == nil)
     }
 
+    private static let shop = SchemaSnapshot(
+        currentDatabase: "shop", databases: ["shop"],
+        objectsByDatabase: ["shop": ["customers", "order_items", "orders"].map { SchemaSnapshot.ObjectEntry(name: $0, kind: .table) }])
+
+    /// An editor whose engine answers within the key event, with the caret at `|`.
+    private func engineEditor(_ marked: String) -> EditorHarness {
+        let caret = (marked as NSString).range(of: "|").location
+        let provider: CompletionProvider = { request, deliver in
+            deliver(CompletionEngine.complete(request, schema: Self.shop))
+            return nil
+        }
+        let harness = EditorHarness(marked.replacingOccurrences(of: "|", with: ""), completionProvider: provider)
+        harness.placeCaret(caret)
+        return harness
+    }
+
+    // A back-quote opens a quoted name that runs to the next one on the line: a list there would replace all that text.
+    @Test(arguments: ["SELECT * FROM |orders o JOIN `customers` c", "SELECT * FROM |orders o JOIN `customers` c JOIN `orders` x",
+                      "SELECT * FROM |orders", "SELECT * FROM |orders o\nJOIN `customers` c", "SELECT * FROM orders| o"])
+    func aBackQuoteWithoutItsPairOpensNothing(_ marked: String) {
+        for selector in [insertNewline(), #selector(NSResponder.insertTab(_:))] {
+            let harness = engineEditor(marked)
+            let text = harness.textView.string
+            let caret = harness.caret
+            harness.typeAtCaret("`")
+            #expect(harness.caret == caret + 1)
+            #expect(harness.panel == nil)
+            harness.press(selector)
+            let typed = harness.textView.string as NSString
+            #expect(typed.substring(to: caret + 1) == (text as NSString).substring(to: caret) + "`")
+            #expect(typed.hasSuffix((text as NSString).substring(from: caret)), "nothing after the caret is gone: \(typed)")
+        }
+    }
+
+    @Test func aQuotedNameThatRunsIntoAnotherOneListsNothing() {
+        for key in ["typed", "asked"] {
+            let harness = engineEditor("SELECT * FROM |orders o JOIN `customers` c")
+            harness.typeAtCaret("`cus")
+            if key == "asked" { harness.coordinator.forceCompletion() }
+            #expect(harness.panel == nil, "\(key): the name runs to the back-quote of customers")
+            harness.press(#selector(NSResponder.insertTab(_:)))
+            #expect(harness.textView.string.hasSuffix("orders o JOIN `customers` c"))
+        }
+    }
+
+    @Test func aQuotedNameWithoutAClosingQuoteOnItsLineReplacesItsLettersOnly() {
+        let harness = engineEditor("SELECT * FROM |orders o\nJOIN `customers` c")
+        harness.typeAtCaret("`cus")
+        #expect(harness.listedLabels == ["customers"])
+        harness.press(#selector(NSResponder.insertTab(_:)))
+        #expect(harness.textView.string == "SELECT * FROM `customers` o\nJOIN `customers` c")
+    }
+
+    @Test func aClosedQuotedNameBeforeAnotherOneIsReplacedInItsQuotes() {
+        let paired = engineEditor("SELECT * FROM | o JOIN `customers` c")
+        paired.typeAtCaret("`")
+        #expect(paired.textView.string == "SELECT * FROM `` o JOIN `customers` c")
+        paired.typeAtCaret("order_")
+        #expect(paired.listedLabels == ["order_items"])
+        paired.press(#selector(NSResponder.insertTab(_:)))
+        #expect(paired.textView.string == "SELECT * FROM `order_items` o JOIN `customers` c")
+        let inside = engineEditor("SELECT * FROM `o|x` o JOIN `customers` c")
+        inside.typeAtCaret("rder_")
+        inside.press(#selector(NSResponder.insertTab(_:)))
+        #expect(inside.textView.string == "SELECT * FROM `order_items` o JOIN `customers` c")
+    }
+
     @Test func everythingBetweenBackQuotesNarrowsTheList() {
         for held in [false, true] {
             let (harness, script) = editor("select ", [completionItem("order items"), completionItem("order.(old)"), completionItem("orders")])

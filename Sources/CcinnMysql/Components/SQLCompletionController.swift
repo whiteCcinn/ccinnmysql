@@ -155,7 +155,9 @@ final class SQLCompletionController: SQLTextInputObserver {
     private enum TypedInput {
         /// Letters and digits, typed or committed by an input method.
         case name
-        case backQuote, dot
+        /// A back-quote with its closer: the name goes between them.
+        case quotePair
+        case dot
         /// A space, a comma, a parenthesis: names may be offered before anything is typed.
         case position
         case deletion, other
@@ -165,18 +167,23 @@ final class SQLCompletionController: SQLTextInputObserver {
             case (.command, _): self = .other
             case (.deletion, ""), (.typing, ""): self = .deletion
             case (.deletion, _): self = .other
-            case (.typing, "`"): self = .backQuote
             case (.typing, "."): self = .dot
             case (.typing, " "), (.typing, ","), (.typing, "("): self = .position
             case (.typing, _): self = inserted.unicodeScalars.allSatisfy(Self.isNameCharacter) ? .name : .other
             }
         }
 
+        /// The editor inserted `opener` with its closer.
+        static func pair(_ opener: String) -> TypedInput {
+            // Unlike this one, a back-quote alone runs to the next one on the line: a list would replace all that text.
+            opener == "`" ? .quotePair : TypedInput(.typing, inserted: opener)
+        }
+
         /// Continues the name at the cursor, whatever that is.
         var belongsToNames: Bool {
             switch self {
             case .name, .deletion: true
-            case .backQuote, .dot, .position, .other: false
+            case .quotePair, .dot, .position, .other: false
             }
         }
 
@@ -276,7 +283,7 @@ final class SQLCompletionController: SQLTextInputObserver {
         hasUnfollowedEdit = false
         guard let textView else { return hide() }
         if let pair {
-            follow(TypedInput(.typing, inserted: pair))
+            follow(.pair(pair))
         } else if edited {
             follow(TypedInput(input, inserted: lastInserted))
         } else {
@@ -305,7 +312,7 @@ final class SQLCompletionController: SQLTextInputObserver {
             ask(.typing)
         case .deletion:
             hide()
-        case .backQuote:
+        case .quotePair:
             ask(.quotedName)
         case .dot:
             ask(.asked(1))
@@ -434,7 +441,7 @@ final class SQLCompletionController: SQLTextInputObserver {
     /// Shows the active list, or hides the panel (keeping the list) when there is nothing worth showing.
     private func present(keepingSelection: Bool = false) {
         guard let active = activeCompletion, let textView, !active.result.items.isEmpty, !isTypedInFull(active.result, in: textView),
-              let selection = initialSelection(of: active) else { return hidePanel() }
+              !runsIntoAnotherName(active.result, in: textView), let selection = initialSelection(of: active) else { return hidePanel() }
         list.update(items: active.result.items, prefix: active.result.prefix, selecting: selection, keepingSelection: keepingSelection)
         showPanel(at: active.result.replacementRange.lowerBound, of: textView)
     }
@@ -456,6 +463,24 @@ final class SQLCompletionController: SQLTextInputObserver {
               let storage = textView.textStorage, result.replacementRange.upperBound <= storage.length else { return false }
         let name = storage.mutableString.substring(with: NSRange(result.replacementRange))
         return only.insertText.caseInsensitiveCompare(name) == .orderedSame
+    }
+
+    /// The quoted name has no closing quote of its own: it ends at the opening quote of a later name on its line, and an
+    /// item would replace everything up to there. Told by the quotes after the caret: the closing one and pairs make an
+    /// odd number.
+    private func runsIntoAnotherName(_ result: CompletionResult, in textView: SQLTextView) -> Bool {
+        guard result.isQuoted, let text = textView.textStorage?.mutableString, result.replacementRange.lowerBound >= 0,
+              result.replacementRange.lowerBound < text.length else { return false }
+        let quote = text.character(at: result.replacementRange.lowerBound)
+        var quotes = 0
+        var index = max(0, textView.selectedRange().location)
+        while index < text.length {
+            let unit = text.character(at: index)
+            if unit == 0x0A || unit == 0x0D { break }
+            if unit == quote { quotes += 1 }
+            index += 1
+        }
+        return quotes > 0 && quotes.isMultiple(of: 2)
     }
 
     private func showPanel(at location: Int, of textView: SQLTextView) {
