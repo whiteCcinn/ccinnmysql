@@ -100,7 +100,7 @@ public enum CompletionEngine {
             expectsObjectName = context.expectsObjectName
             allowsNumericName = context.expectsObjectName
         }
-        let pool = CompletionPool(candidates)
+        let pool = CompletionPool(name.isQuoted ? candidates.map(CompletionRanking.backQuoted) : candidates, usage: options.usage)
         return CompletionResult(replacementRange: name.replacementRange, prefix: name.prefix,
                                 items: CompletionRanking.rank(pool, prefix: name.prefix, limit: limit, quoted: name.isQuoted),
                                 missingColumns: missing, missingDatabases: missingDatabases,

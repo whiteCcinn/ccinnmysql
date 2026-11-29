@@ -1,111 +1,105 @@
 import Foundation
 import MySQLKit
 
-/// Every candidate for one cursor position, with labels lower-cased once, so each key typed re-ranks them cheaply.
-/// Immutable; shared between a result and the results narrowed from it.
-final class CompletionPool: Sendable {
-    let items: [CompletionItem]
-    /// `items[i].label`, lower-cased, as UTF-8.
-    let keys: [[UInt8]]
-
-    static let empty = CompletionPool([])
-
-    /// Keeps the first of items with the same kind, label and detail.
-    init(_ candidates: [CompletionItem]) {
-        var seen = Set<Identity>()
-        seen.reserveCapacity(candidates.count)
-        var items: [CompletionItem] = []
-        items.reserveCapacity(candidates.count)
-        for item in candidates where seen.insert(Identity(kind: item.kind, label: item.label, detail: item.detail)).inserted {
-            items.append(item)
-        }
-        self.items = items
-        keys = items.map { Array($0.label.lowercased().utf8) }
-    }
-
-    private struct Identity: Hashable {
-        let kind: CompletionItem.Kind
-        let label: String
-        let detail: String?
-    }
-}
-
-/// Matching and ordering of completion candidates against the typed prefix.
+/// Ordering of completion candidates against the typed prefix.
 enum CompletionRanking {
-    /// How well `label` matches `needle` (both lower-cased UTF-8), best first; 0 is no match:
-    /// 6 the whole label, 5 a prefix, 4 a later word's prefix (`crm` → `dw_crm_hour`), 3 the words' initials
-    /// (`gc` → `group_concat`), 2 a substring of three letters or more, 1 the letters in order from a word start
-    /// (`ordit` → `order_items`). An empty needle matches everything equally.
-    static func score(_ label: [UInt8], _ needle: [UInt8]) -> Int {
-        guard let first = needle.first else { return 1 }
-        guard needle.count <= label.count else { return 0 }
-        if label == needle { return 6 }
-        if label.starts(with: needle) { return 5 }
-        var wordPrefix = false
-        var initials = 0
-        var initialsInOrder = true
-        var anchor: Int?
-        for index in label.indices {
-            let isWordStart = index == 0 || (isSeparator(label[index - 1]) && !isSeparator(label[index]))
-            guard isWordStart else { continue }
-            if index > 0, !wordPrefix, hasPrefix(label, needle, at: index) { wordPrefix = true }
-            if initialsInOrder, initials < needle.count {
-                if label[index] == needle[initials] { initials += 1 } else { initialsInOrder = false }
+    /// The `limit` best candidates for `prefix`, their matched letters marked: by match class, relevance, usage, kind,
+    /// then (once something is typed) shorter labels and natural order (`t2` before `t10`). While nothing is typed a
+    /// segment that keeps its order (a table's columns) does, whatever was used lately. O(candidates); a back-quoted
+    /// name takes only names.
+    static func rank(_ pool: CompletionPool, prefix: String, limit: Int, quoted: Bool = false) -> [CompletionItem] {
+        let needle = CompletionNeedle(prefix)
+        let length = prefix.utf16.count
+        var best = TopK.Selection<Ranked>(count: limit) { precedes($0, $1, in: pool) }
+        for (partIndex, part) in pool.parts.enumerated() where part.minimumPrefix <= length {
+            rank(part, index: partIndex, needle, pool, quoted: quoted, into: &best)
+        }
+        return best.sorted().map { finished($0, in: pool, prefix: prefix, needle) }
+    }
+
+    private static func rank(_ part: CompletionPart, index partIndex: Int, _ needle: CompletionNeedle, _ pool: CompletionPool,
+                             quoted: Bool, into best: inout TopK.Selection<Ranked>) {
+        let segment = part.segment
+        let usage = pool.usage[partIndex]
+        let showsUsage = !usage.isEmpty && !(needle.isEmpty && segment.keepsOrder)
+        for index in segment.items.indices {
+            var match = segment.keys.match(index, needle)
+            guard match != .none else { continue }
+            let kind = segment.items[index].kind
+            if quoted, !kind.isName { continue }
+            var relevance = segment.items[index].relevance + part.relevance
+            if !part.boosts.isEmpty { relevance += part.boosts[index] ?? 0 }
+            if kind == .keyword, !needle.isEmpty {
+                guard match >= .laterWord else { continue }
+                // A whole keyword ranks as a prefix, so it does not hide the column that starts with it.
+                if match == .whole {
+                    match = .prefix
+                    relevance = max(relevance, pool.wholeKeywordRelevance)
+                }
             }
-            if anchor == nil, label[index] == first { anchor = index }
+            let order = Ranked.order(match: min(match, part.bestMatch), relevance: relevance, usage: showsUsage ? usage[index] ?? 0 : 0,
+                                     kind: kind, length: needle.isEmpty ? 0 : segment.keys.range(at: index).count)
+            best.insert(Ranked(order: order, part: partIndex, index: index))
         }
-        if wordPrefix { return 4 }
-        if initials == needle.count { return 3 }
-        if needle.count >= 3, contains(label, needle) { return 2 }
-        if needle.count >= 2, let anchor, isSubsequence(needle.dropFirst(), of: label, from: anchor + 1) { return 1 }
-        return 0
     }
 
-    /// The `limit` best candidates for `prefix`: by match, then kind (columns first), then (once something is typed)
-    /// shorter labels, then natural order (`t2` before `t10`). Back-quoted when the name being completed is.
-    static func rank(_ pool: CompletionPool, prefix: String, limit: Int, quoted: Bool) -> [CompletionItem] {
-        let needle = Array(prefix.lowercased().utf8)
-        let keys = pool.keys
-        let items = pool.items
-        let matches = keys.indices.lazy.compactMap { index -> Match? in
-            let score = score(keys[index], needle)
-            return score > 0 ? Match(index: index, score: score) : nil
-        }
-        let shorterFirst = !needle.isEmpty
-        let best = TopK.select(matches, count: max(0, limit)) { lhs, rhs in
-            if lhs.score != rhs.score { return lhs.score > rhs.score }
-            let lhsKind = items[lhs.index].kind.rawValue
-            let rhsKind = items[rhs.index].kind.rawValue
-            if lhsKind != rhsKind { return lhsKind < rhsKind }
-            let lhsKey = keys[lhs.index]
-            let rhsKey = keys[rhs.index]
-            if shorterFirst, lhsKey.count != rhsKey.count { return lhsKey.count < rhsKey.count }
-            let order = naturalCompare(lhsKey, rhsKey)
-            if order != 0 { return order < 0 }
-            return lhs.index < rhs.index
-        }
-        return best.map { quoted ? backQuoted(items[$0.index]) : items[$0.index] }
-    }
-
-    private struct Match {
+    /// Where a candidate stands: `order` first, then the labels.
+    private struct Ranked {
+        /// Match class, relevance, usage, kind and length in one number, the best highest.
+        let order: UInt64
+        let part: Int
         let index: Int
-        let score: Int
+
+        static func order(match: CompletionMatch, relevance: Int, usage: Int, kind: CompletionItem.Kind, length: Int) -> UInt64 {
+            let matchBits = UInt64(match.rawValue) << 56
+            let relevanceBits = UInt64(max(0, min(relevance, 0xFFFF))) << 40
+            let usageBits = UInt64(max(0, min(usage, 0x3F))) << 32
+            let kindBits = UInt64(0xF - min(max(kind.rawValue, 0), 0xF)) << 24
+            let lengthBits = UInt64(0xFFFFFF - min(length, 0xFFFFFF))
+            return matchBits | relevanceBits | usageBits | kindBits | lengthBits
+        }
     }
 
-    /// Names go back-quoted into a back-quoted name; keywords and functions never stand inside back-quotes.
-    static func backQuoted(_ item: CompletionItem) -> CompletionItem {
-        switch item.kind {
-        case .keyword, .function: item
-        case .snippet, .column, .alias, .table, .view, .routine, .database, .value, .dataType:
-            CompletionItem(kind: item.kind, label: item.label, insertText: SQLText.quoteIdentifier(item.label), detail: item.detail)
+    private static func precedes(_ lhs: Ranked, _ rhs: Ranked, in pool: CompletionPool) -> Bool {
+        if lhs.order != rhs.order { return lhs.order > rhs.order }
+        let left = pool.parts[lhs.part].segment
+        let right = pool.parts[rhs.part].segment
+        // Lengths are compared only once something is typed, and nothing keeps its own order then.
+        let isTyped = lhs.order & 0xFFFFFF != 0xFFFFFF
+        let leftKeeps = !isTyped && left.keepsOrder
+        let rightKeeps = !isTyped && right.keepsOrder
+        if leftKeeps != rightKeeps { return leftKeeps }
+        if !leftKeeps {
+            // A segment of names is in natural order.
+            if lhs.part == rhs.part, left.findsByName, !left.keepsOrder { return lhs.index < rhs.index }
+            let order = naturalCompare(left.keys.bytes[left.keys.range(at: lhs.index)], right.keys.bytes[right.keys.range(at: rhs.index)])
+            if order != 0 { return order < 0 }
         }
+        return lhs.part == rhs.part ? lhs.index < rhs.index : lhs.part < rhs.part
+    }
+
+    private static func finished(_ ranked: Ranked, in pool: CompletionPool, prefix: String, _ needle: CompletionNeedle) -> CompletionItem {
+        let part = pool.parts[ranked.part]
+        var item = part.segment.items[ranked.index]
+        if let finish = part.finish { item = finish(item, prefix) }
+        guard !needle.isEmpty else { return item }
+        return part.segment.marked(item, at: ranked.index, needle, shift: part.labelPrefix.utf16.count)
+    }
+
+    /// Names go back-quoted into a back-quoted name.
+    static func backQuoted(_ item: CompletionItem) -> CompletionItem {
+        guard item.kind.isName else { return item }
+        var quoted = CompletionItem(kind: item.kind, label: item.label, insertText: SQLText.quoteIdentifier(item.label), detail: item.detail,
+                                    documentation: item.documentation, relevance: item.relevance)
+        quoted.matchedRanges = item.matchedRanges
+        return quoted
     }
 
     /// -1, 0 or 1. Runs of digits compare by value (`t2` < `t10`); everything else by UTF-8 unit.
-    static func naturalCompare(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {
-        var left = 0
-        var right = 0
-        while left < lhs.count, right < rhs.count {
+    static func naturalCompare(_ lhs: ArraySlice<UInt8>, _ rhs: ArraySlice<UInt8>) -> Int {
+        var left = lhs.startIndex
+        var right = rhs.startIndex
+        while left < lhs.endIndex, right < rhs.endIndex {
             if isDigit(lhs[left]), isDigit(rhs[right]) {
                 let leftRun = digitRun(lhs, from: left)
                 let rightRun = digitRun(rhs, from: right)
@@ -123,44 +117,21 @@ enum CompletionRanking {
             left += 1
             right += 1
         }
-        let leftRest = lhs.count - left
-        let rightRest = rhs.count - right
+        let leftRest = lhs.endIndex - left
+        let rightRest = rhs.endIndex - right
         return leftRest == rightRest ? 0 : (leftRest < rightRest ? -1 : 1)
     }
 
     /// The digits starting at `start`: where they end, and where they start once leading zeros (but the last) are skipped.
-    private static func digitRun(_ units: [UInt8], from start: Int) -> (significant: Int, end: Int) {
+    private static func digitRun(_ units: ArraySlice<UInt8>, from start: Int) -> (significant: Int, end: Int) {
         var end = start
-        while end < units.count, isDigit(units[end]) { end += 1 }
+        while end < units.endIndex, isDigit(units[end]) { end += 1 }
         var significant = start
         while significant < end - 1, units[significant] == 0x30 { significant += 1 }
         return (significant, end)
     }
 
-    private static func isDigit(_ unit: UInt8) -> Bool { unit >= 0x30 && unit <= 0x39 }
+    static func naturalCompare(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int { naturalCompare(lhs[...], rhs[...]) }
 
-    /// `_`, space, `.` and `-` separate words.
-    private static func isSeparator(_ unit: UInt8) -> Bool { unit == 0x5F || unit == 0x20 || unit == 0x2E || unit == 0x2D }
-
-    private static func hasPrefix(_ label: [UInt8], _ needle: [UInt8], at start: Int) -> Bool {
-        guard label.count - start >= needle.count else { return false }
-        for offset in needle.indices where label[start + offset] != needle[offset] { return false }
-        return true
-    }
-
-    private static func contains(_ label: [UInt8], _ needle: [UInt8]) -> Bool {
-        guard needle.count <= label.count else { return false }
-        for start in 0...(label.count - needle.count) where hasPrefix(label, needle, at: start) { return true }
-        return false
-    }
-
-    private static func isSubsequence(_ needle: ArraySlice<UInt8>, of label: [UInt8], from start: Int) -> Bool {
-        var remaining = needle.startIndex
-        var index = start
-        while remaining < needle.endIndex, index < label.count {
-            if label[index] == needle[remaining] { remaining += 1 }
-            index += 1
-        }
-        return remaining == needle.endIndex
-    }
+    private static func isDigit(_ unit: UInt8) -> Bool { CompletionLetters.isDigit(unit) }
 }
