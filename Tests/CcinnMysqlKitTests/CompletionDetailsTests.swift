@@ -19,6 +19,21 @@ struct CompletionDetailsTests {
 
     private static func snippets(_ text: String) -> [String] { CompletionCandidatesTests.snippets(text) }
 
+    @Test func equalNaturalOrderIsDecidedByTheName() {
+        let names = ["t1", "t01", "t001", "t0001"]
+        var orders = Set<[String]>()
+        for _ in 0..<40 {
+            let shuffled = names.shuffled()
+            var columns: [TableKey: [ColumnInfo]] = [:]
+            for name in shuffled { columns[TableKey(database: "s", table: name)] = [CompletionFixture.column("shared_id")] }
+            let schema = SchemaSnapshot(currentDatabase: "s", databases: ["s"], objectsByDatabase: ["s": CompletionFixture.objectList(.table, shuffled)], columnsByTable: columns)
+            orders.insert(Self.complete("SELECT shared|", schema: schema).items.compactMap(\.detail) + Self.labels("SELECT * FROM |", schema: schema))
+        }
+        #expect(orders.count == 1, "\(orders.prefix(3))")
+        #expect(Self.labels("SELECT * FROM |", schema: SchemaSnapshot(currentDatabase: "s", databases: [], objectsByDatabase: ["s": CompletionFixture.objectList(.table, names.reversed())]))
+            == ["t1", "t01", "t001", "t0001"])
+    }
+
     @Test func longLabelsAreMatchedByTheirStart() {
         let long = String(repeating: "ab", count: 4_000)
         #expect(CompletionMatcher.match(long, CompletionNeedle("aba")) == .prefix)

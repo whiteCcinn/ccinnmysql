@@ -95,7 +95,8 @@ enum CompletionRanking {
         return quoted
     }
 
-    /// -1, 0 or 1. Runs of digits compare by value (`t2` < `t10`); everything else by UTF-8 unit.
+    /// -1, 0 or 1; 0 only for equal names. Runs of digits compare by value (`t2` < `t10`), then, when nothing else differs,
+    /// those with fewer leading zeros come first (`t1` < `t01`); everything else by UTF-8 unit.
     static func naturalCompare(_ lhs: ArraySlice<UInt8>, _ rhs: ArraySlice<UInt8>) -> Int {
         var left = lhs.startIndex
         var right = rhs.startIndex
@@ -119,7 +120,11 @@ enum CompletionRanking {
         }
         let leftRest = lhs.endIndex - left
         let rightRest = rhs.endIndex - right
-        return leftRest == rightRest ? 0 : (leftRest < rightRest ? -1 : 1)
+        if leftRest != rightRest { return leftRest < rightRest ? -1 : 1 }
+        if lhs.count != rhs.count { return lhs.count < rhs.count ? -1 : 1 }
+        // As many zeros in all, in other places.
+        guard let place = lhs.indices.first(where: { lhs[$0] != rhs[rhs.startIndex + ($0 - lhs.startIndex)] }) else { return 0 }
+        return lhs[place] > rhs[rhs.startIndex + (place - lhs.startIndex)] ? -1 : 1
     }
 
     /// The digits starting at `start`: where they end, and where they start once leading zeros (but the last) are skipped.
