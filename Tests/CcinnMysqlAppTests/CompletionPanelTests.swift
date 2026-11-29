@@ -180,6 +180,38 @@ extension CompletionPopupTests {
         #expect(try table(panel).accessibilityLabel()?.isEmpty == false)
     }
 
+    // The panel is not in its window yet when its rows are set for the first time.
+    @Test func voiceOverHearsTheSelectedItemWhenTheListOpensAndWhenItMoves() throws {
+        let script = ScriptedProvider([completionItem("orders", detail: "table"), completionItem("order_items")])
+        let harness = EditorHarness("select ", completionProvider: script.provider)
+        harness.placeCaretAtEnd()
+        var heard: [String] = []
+        let completion = try #require(harness.completion)
+        completion.announce = { heard.append($0) }
+        harness.typeAtCaret("o")
+        #expect(heard == ["orders, table, table"])
+        harness.press(#selector(NSResponder.moveDown(_:)))
+        #expect(heard == ["orders, table, table", "order_items, table"])
+        script.answer(0)
+        #expect(heard.count == 2, "the same selection is not said again")
+        harness.press(#selector(NSResponder.cancelOperation(_:)))
+        harness.coordinator.forceCompletion()
+        #expect(heard.count == 3, "another list says its own")
+    }
+
+    @Test func voiceOverHearsNothingOfASoftListUntilItIsEntered() throws {
+        let script = ScriptedProvider([completionItem("orders")], autoOpen: { _ in .softly })
+        let harness = EditorHarness("select", completionProvider: script.provider)
+        harness.placeCaretAtEnd()
+        var heard: [String] = []
+        try #require(harness.completion).announce = { heard.append($0) }
+        harness.typeAtCaret(" ")
+        #expect(harness.panel != nil)
+        #expect(heard.isEmpty)
+        harness.press(#selector(NSResponder.moveDown(_:)))
+        #expect(heard == ["orders, table"])
+    }
+
     // MARK: Footer
 
     @Test func theFooterDescribesTheSelectedItem() {
@@ -526,6 +558,59 @@ extension CompletionPopupTests {
 
     private func panel(of window: NSWindow) -> CompletionPanel? {
         window.childWindows?.lazy.compactMap { $0 as? CompletionPanel }.first { $0.isVisible }
+    }
+
+    /// An editor as the app builds it, and its text view.
+    private func hosted(_ text: String, _ provider: @escaping CompletionProvider, height: CGFloat = 300) async throws
+        -> (window: NSWindow, textView: SQLTextView) {
+        let model = HostedEditorModel()
+        model.text = text
+        model.selection = NSRange(location: (text as NSString).length, length: 0)
+        let window = NSWindow(contentRect: NSRect(x: -5_000, y: -5_000, width: 600, height: height), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: HostedEditor(model: model, provider: provider))
+        window.orderFront(nil)
+        func find(_ view: NSView) -> SQLTextView? { view as? SQLTextView ?? view.subviews.lazy.compactMap(find).first }
+        try await settle(window) { window.contentView.flatMap(find) != nil }
+        try await settle(window)
+        let textView = try #require(window.contentView.flatMap(find))
+        window.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        textView.scrollRangeToVisible(textView.selectedRange())
+        try await settle(window)
+        return (window, textView)
+    }
+
+    // The 100th line makes the ruler wider, which moves the clip view, but nobody resized anything.
+    @Test func theRulerWideningRightAfterAKeyKeepsTheList() async throws {
+        let script = ScriptedProvider(Self.tables)
+        let (window, textView) = try await hosted(String(repeating: "-- a line\n", count: 98) + "select", script.provider)
+        defer { window.close() }
+        let ruler = try #require(textView.enclosingScrollView?.verticalRulerView)
+        let width = ruler.ruleThickness
+        textView.insertText("\n", replacementRange: textView.selectedRange())
+        textView.insertText("o", replacementRange: textView.selectedRange())
+        #expect(panel(of: window) != nil)
+        try await settle(window)
+        #expect(ruler.ruleThickness > width, "the ruler is wider")
+        #expect(panel(of: window) != nil, "and the list still open")
+    }
+
+    @Test func aScrollerAppearingRightAfterAKeyKeepsTheList() async throws {
+        let script = ScriptedProvider(Self.tables)
+        let (window, textView) = try await hosted("select ", script.provider, height: 120)
+        defer { window.close() }
+        let scrollView = try #require(textView.enclosingScrollView)
+        scrollView.scrollerStyle = .legacy
+        try await settle(window)
+        let width = scrollView.contentView.frame.width
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: String(repeating: "\n", count: 12))
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        textView.insertText("o", replacementRange: textView.selectedRange())
+        #expect(panel(of: window) != nil)
+        try await settle(window)
+        #expect(scrollView.contentView.frame.width < width, "the scroller takes its room")
+        #expect(panel(of: window) != nil, "and the list is still open")
     }
 
     @Test func theListSurvivesSwiftUIsUpdatesAndClosesWithItsTab() async throws {

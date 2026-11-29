@@ -37,6 +37,10 @@ protocol SQLTextInputObserver: AnyObject {
 final class SQLCompletionController: SQLTextInputObserver {
     /// Whether lists open on their own; off, only ⌃Space opens one.
     var suggestsWhileTyping: @MainActor () -> Bool = { CompletionPreferences.current.suggestsWhileTyping }
+    /// Says a text to VoiceOver; `nil`: as the panel does.
+    var announce: (@MainActor (String) -> Void)? {
+        didSet { panel?.announce = announce }
+    }
     /// What the last edit inserted, as far as it was typed.
     var lastInserted = ""
 
@@ -520,6 +524,7 @@ final class SQLCompletionController: SQLTextInputObserver {
             guard let self, isListOpen, item == list.selectedItem else { return }
             if !accept(item) { hide() }
         }
+        panel.announce = announce
         self.panel = panel
         return panel
     }

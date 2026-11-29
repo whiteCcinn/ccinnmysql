@@ -14,6 +14,12 @@ final class CompletionPanel: NSPanel {
     /// A press on a row: it is selected, and accepted once the button is released on it.
     var onSelect: @MainActor (_ row: Int) -> Void = { _ in }
 
+    /// Replaces what says the selected item to VoiceOver.
+    var announce: (@MainActor (String) -> Void)? {
+        get { listView.announce }
+        set { listView.announce = newValue }
+    }
+
     private let listView = CompletionListView()
 
     init() {
@@ -56,7 +62,10 @@ final class CompletionPanel: NSPanel {
     /// `startingOver`: the rows are another name's, and nothing is kept of the list shown before.
     func show(_ list: CompletionList, startingOver: Bool = false) { listView.show(list, startingOver: startingOver) }
 
-    func select(_ row: Int?) { listView.select(row) }
+    func select(_ row: Int?) {
+        listView.select(row)
+        listView.announceSelection()
+    }
 
     /// Opens over `textView` (or moves, when it is open already), in its window and with its appearance.
     func open(over textView: NSTextView, frame: NSRect) {
@@ -71,6 +80,7 @@ final class CompletionPanel: NSPanel {
             window.addChildWindow(self, ordered: .above)
         }
         if !isVisible { orderFront(nil) }
+        listView.announceSelection()
     }
 
     func dismiss() {
@@ -85,6 +95,8 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
     var onPress: @MainActor (Int) -> Void = { _ in }
     var onClick: @MainActor (CompletionItem) -> Void = { _ in }
 
+    var announce: (@MainActor (String) -> Void)?
+
     private static let padding: CGFloat = 5
     private static let footerHeight: CGFloat = 26
 
@@ -96,6 +108,8 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
     private var selection: Int?
     /// What the mouse went down on, until it is released, the list changes or closes.
     private var pressedItem: CompletionItem?
+    /// What VoiceOver heard last of this list.
+    private var announcedItem: CompletionItem.ID?
     /// The list has had something to say about an item since it opened; the footer then stays, so nothing jumps.
     private var hasFooter = false
     private var widths = CompletionTextWidths()
@@ -168,6 +182,7 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
     }
 
     func show(_ list: CompletionList, startingOver: Bool) {
+        if startingOver { announcedItem = nil }
         if startingOver || items != list.items { pressedItem = nil }
         items = list.items
         if startingOver { hasFooter = false }
@@ -199,13 +214,13 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
             table.deselectAll(nil)
         }
         updateFooter()
-        announceSelection()
     }
 
     func reset() {
         items = []
         selection = nil
         pressedItem = nil
+        announcedItem = nil
         hasFooter = false
         table.reloadData()
     }
@@ -251,9 +266,13 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
         needsLayout = true
     }
 
-    /// The keyboard stays in the editor, so VoiceOver does not follow the list on its own.
-    private func announceSelection() {
-        guard NSWorkspace.shared.isVoiceOverEnabled, let selectedItem, let parent = window?.parent else { return }
+    /// Says the selected item, unless it was said already, once the list is open. The keyboard stays in the editor, so
+    /// VoiceOver does not follow the list on its own.
+    func announceSelection() {
+        guard let selectedItem, let parent = window?.parent, selectedItem.id != announcedItem else { return }
+        announcedItem = selectedItem.id
+        if let announce { return announce(CompletionCellView.spokenDescription(of: selectedItem)) }
+        guard NSWorkspace.shared.isVoiceOverEnabled else { return }
         NSAccessibility.post(element: parent, notification: .announcementRequested,
                              userInfo: [.announcement: CompletionCellView.spokenDescription(of: selectedItem),
                                         .priority: NSAccessibilityPriorityLevel.high.rawValue])
