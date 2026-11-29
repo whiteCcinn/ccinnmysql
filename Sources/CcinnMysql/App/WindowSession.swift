@@ -60,6 +60,7 @@ final class WindowSession {
         // A connect still in flight (double-click, a second Connect) would otherwise finish later and leave a live
         // client behind, or overwrite this attempt's status.
         abandonConnect()
+        workspace?.shutdown()
         let generation = connectGeneration
         connectError = nil
         let name = profile.displayName

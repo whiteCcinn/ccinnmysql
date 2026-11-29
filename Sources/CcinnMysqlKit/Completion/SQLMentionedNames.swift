@@ -28,7 +28,9 @@ public struct SQLMentionedNames: Sendable, Equatable {
             }
             var parts = [lexer.identifierValue(of: tokens[index])]
             index += 1
-            while index + 1 < tokens.count, Self.isDot(tokens[index], lexer), Self.isName(tokens[index + 1], lexer) {
+            // `crm.` at the cursor names a database before it names a table.
+            if index < tokens.count, Self.isDot(tokens[index], lexer) { databases.insert(parts[0]) }
+            while index + 1 < tokens.count, Self.isDot(tokens[index], lexer), Self.isNameAfterDot(tokens[index + 1]) {
                 parts.append(lexer.identifierValue(of: tokens[index + 1]))
                 index += 2
             }
@@ -47,12 +49,17 @@ public struct SQLMentionedNames: Sendable, Equatable {
         tables.insert(TableKey(database: database, table: table))
     }
 
-    private static func isName(_ token: SQLToken, _ lexer: SQLLexer) -> Bool {
+    static func isName(_ token: SQLToken, _ lexer: SQLLexer) -> Bool {
         switch token.kind {
         case .identifier, .quotedIdentifier: true
         case .keyword: !SQLKeywords.reserved.contains(lexer.text(of: token).uppercased())
         default: false
         }
+    }
+
+    /// A reserved word is a name right after a dot: `shop.order`.
+    private static func isNameAfterDot(_ token: SQLToken) -> Bool {
+        token.kind == .identifier || token.kind == .quotedIdentifier || token.kind == .keyword
     }
 
     private static func isDot(_ token: SQLToken, _ lexer: SQLLexer) -> Bool {

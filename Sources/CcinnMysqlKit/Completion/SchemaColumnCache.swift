@@ -12,7 +12,7 @@ public struct SchemaColumnCache: Sendable {
     public private(set) var epoch: UInt64 = 0
     private var loadedAt: [TableKey: Date] = [:]
     /// Tables a load did not find, or could not load.
-    private var failedAt: [TableKey: Date] = [:]
+    private var failures: [TableKey: SchemaLoadFailure] = [:]
     private var invalidatedAt: [TableKey: UInt64] = [:]
     private var clearedAt: UInt64 = 0
 
@@ -20,16 +20,16 @@ public struct SchemaColumnCache: Sendable {
 
     var trackedInvalidations: Int { invalidatedAt.count }
 
-    /// Not cached, and not missing or refused within the last minute.
+    /// Not cached, and not missing, refused or unreachable too lately (`SchemaCachePolicy`).
     public func needsLoad(_ key: TableKey, now: Date) -> Bool {
-        columns[key] == nil && SchemaCachePolicy.mayRetry(failedAt: failedAt[key], now: now)
+        columns[key] == nil && SchemaCachePolicy.mayRetry(failures[key], now: now)
     }
 
-    /// Cached lists older than `SchemaCachePolicy.maxAge`, unless reloading them failed within the last minute.
+    /// Cached lists older than `SchemaCachePolicy.maxAge`, unless reloading them failed too lately.
     public func stale(now: Date) -> Set<TableKey> {
         var keys = Set<TableKey>()
         for (key, date) in loadedAt where SchemaCachePolicy.isStale(loadedAt: date, now: now) {
-            if SchemaCachePolicy.mayRetry(failedAt: failedAt[key], now: now) { keys.insert(key) }
+            if SchemaCachePolicy.mayRetry(failures[key], now: now) { keys.insert(key) }
         }
         return keys
     }
@@ -52,21 +52,26 @@ public struct SchemaColumnCache: Sendable {
                     changed = true
                 }
                 loadedAt[key] = now
-                failedAt[key] = nil
+                failures[key] = nil
             } else {
                 if columns.removeValue(forKey: key) != nil { changed = true }
                 loadedAt[key] = nil
-                failedAt[key] = now
+                failures[key] = SchemaLoadFailure(.refused, at: now)
             }
         }
         return changed
     }
 
     /// The load of `keys` that started in `epoch` failed: what is cached stays, and nothing of it is asked again for a
-    /// minute.
-    public mutating func recordFailure(_ keys: some Sequence<TableKey>, startedAt epoch: UInt64, now: Date) {
+    /// while.
+    public mutating func recordFailure(_ keys: some Sequence<TableKey>, _ reason: SchemaLoadFailure.Reason, startedAt epoch: UInt64, now: Date) {
         guard epoch >= clearedAt else { return }
-        for key in keys where (invalidatedAt[key] ?? 0) <= epoch { failedAt[key] = now }
+        for key in keys where (invalidatedAt[key] ?? 0) <= epoch { failures[key] = SchemaLoadFailure(reason, at: now) }
+    }
+
+    /// The server answers again: what could not be reached is asked for at once.
+    public mutating func forgetConnectionFailures() {
+        failures = failures.filter { $0.value.reason != .connection }
     }
 
     /// Drops `keys` and distrusts their loads in flight. Returns whether any of them was cached.
@@ -77,7 +82,7 @@ public struct SchemaColumnCache: Sendable {
         for key in keys {
             if columns.removeValue(forKey: key) != nil { changed = true }
             loadedAt[key] = nil
-            failedAt[key] = nil
+            failures[key] = nil
             invalidatedAt[key] = epoch
         }
         if invalidatedAt.count > Self.maxTrackedInvalidations {
@@ -92,7 +97,7 @@ public struct SchemaColumnCache: Sendable {
         clearedAt = epoch
         columns.removeAll()
         loadedAt.removeAll()
-        failedAt.removeAll()
+        failures.removeAll()
         invalidatedAt.removeAll()
     }
 

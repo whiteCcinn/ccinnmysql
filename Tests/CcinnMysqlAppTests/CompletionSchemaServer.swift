@@ -25,6 +25,7 @@ actor CompletionSchemaServer {
     private(set) var columnQueriesInFlight = 0
     private(set) var mostColumnQueriesInFlight = 0
     private var columnError: (any Error)?
+    private var refused: (@Sendable (ColumnQuery) -> Bool)?
     private var foreignKeyError: (any Error)?
     /// A cancelled query's answer arrives all the same: it was already on its way.
     private var answersCancelledQueries = false
@@ -52,6 +53,8 @@ actor CompletionSchemaServer {
     func setKeys(_ keys: [String: [ForeignKeyInfo]], in database: String) { self.keys[database] = keys }
     func setKnown(_ known: KnownRelationships) { self.known = known }
     func refuseColumns(_ error: (any Error)?) { columnError = error }
+    /// Refuses the column queries that match, whatever else it answers.
+    func refuseColumns(of matching: @escaping @Sendable (ColumnQuery) -> Bool) { refused = matching }
     func refuseForeignKeys(_ error: (any Error)?) { foreignKeyError = error }
     /// Column queries that match wait for `release`.
     func hold(_ matching: @escaping @Sendable (ColumnQuery) -> Bool = { _ in true }) { holds = matching }
@@ -82,7 +85,7 @@ actor CompletionSchemaServer {
         let known = tables[database] ?? [:]
         var answer: [String: [ColumnInfo]] = [:]
         for table in wanted { answer[table] = known[table] }
-        let error = columnError
+        let error: (any Error)? = refused?(query) == true ? MySQLError(.server, "View definition is invalid", code: 1356) : columnError
         if holds?(query) == true { await waitAtGate(query) }
         if Task.isCancelled, !answersCancelledQueries { throw MySQLError.cancelled() }
         if let error { throw error }
@@ -192,6 +195,8 @@ final class CompletionSchemaHarness {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     /// What `loadObjectList` finds, per database; a database without an entry fails to load.
     var objectLists: [String: [DatabaseObject]] = [:]
+    /// Why a list without an entry fails.
+    var listError: any Error = MySQLError(.server, "denied", code: 1044)
     private(set) var listLoads: [String] = []
 
     init(_ server: CompletionSchemaServer, opensTableFiles: Bool = false, namesAreCaseSensitive: Bool = false,
@@ -218,6 +223,10 @@ final class CompletionSchemaHarness {
         names.map { DatabaseObject(schema: database, name: $0, kind: .table) }
     }
 
+    func add(_ kind: ObjectKind, _ name: String, in database: String) {
+        objectLists[database, default: []].append(DatabaseObject(schema: database, name: name, kind: kind))
+    }
+
     func list(_ names: [String], in database: String) {
         objectLists[database] = Self.tables(names, in: database)
     }
@@ -230,7 +239,7 @@ final class CompletionSchemaHarness {
     private func loadList(_ database: String) async {
         listLoads.append(database)
         await Task.yield()
-        guard let objects = objectLists[database] else { return store.objectsDidFail(database) }
+        guard let objects = objectLists[database] else { return store.objectsDidFail(database, listError) }
         store.objectsDidLoad(await store.prepareList(of: database, objects: objects))
     }
 

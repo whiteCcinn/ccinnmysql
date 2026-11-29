@@ -52,7 +52,8 @@ final class ObjectDetailModel {
     }
 
     private(set) var object: DatabaseObject
-    unowned let workspace: WorkspaceModel
+    /// Strong, as in `SQLTabModel`: a load or an edit can end after its window closed.
+    let workspace: WorkspaceModel
     private(set) var section: Section = .overview
 
     var detail: Loadable<TableDetail> = .idle
@@ -71,6 +72,10 @@ final class ObjectDetailModel {
     private var tieBreakers: [String] = []
     private var pageLoad: UInt64 = 0
     private var pageTask: Task<Void, Never>?
+    /// Sections being loaded, each by a number of its own.
+    private var sectionLoads: [UInt64: Task<Void, Never>] = [:]
+    private var sectionLoad: UInt64 = 0
+    private var isClosed = false
     /// Whether the preview rows can be edited, and how.
     var editEligibility: RowEditEligibility?
     var pendingEdit: PendingRowEdit?
@@ -123,6 +128,14 @@ final class ObjectDetailModel {
         load(section)
     }
 
+    /// Stops everything when the tab closes.
+    func close() {
+        isClosed = true
+        generation &+= 1
+        pageTask?.cancel()
+        for load in sectionLoads.values { load.cancel() }
+    }
+
     func load(_ section: Section) {
         switch section {
         case .overview:
@@ -140,9 +153,13 @@ final class ObjectDetailModel {
     // MARK: Loaders
 
     private func run<Value>(_ assign: @escaping (Loadable<Value>) -> Void, _ body: @escaping @MainActor () async throws -> Value) {
+        guard !isClosed else { return }
         let token = generation
         assign(.loading)
-        Task {
+        sectionLoad &+= 1
+        let load = sectionLoad
+        sectionLoads[load] = Task {
+            defer { sectionLoads[load] = nil }
             do {
                 let value = try await body()
                 guard token == self.generation else { return }
@@ -201,6 +218,7 @@ final class ObjectDetailModel {
     /// instead); only the newest request may show its page.
     /// `filter`: start over with this filter (`.some(nil)`: none) instead of the page on screen's.
     private func loadPage(replacing: Bool = false, filter: TableFilter?? = nil, _ choose: @escaping (TablePager) -> TablePager.Request?) {
+        guard !isClosed else { return }
         let object = object
         let token = generation
         pageLoad &+= 1

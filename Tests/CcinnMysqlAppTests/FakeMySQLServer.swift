@@ -1,0 +1,1 @@
+../MySQLKitTests/FakeMySQLServer.swift
