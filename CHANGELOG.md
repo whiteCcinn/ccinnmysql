@@ -36,7 +36,8 @@ All notable changes to this project are documented here. The format is based on
 - The closing quote of a lone quote in the first line of 20,000 lines costs about 10 ms once.
 - Words of MySQL 8.4 that older servers do not have are still offered there. Suggestions were checked against the parser of 8.4 only.
 - In a routine body without `DELIMITER` lines, completion sees the statement between two `;` only. Lists do not open on `"` under `ANSI_QUOTES`.
-- No index names after `DROP INDEX` or `FORCE INDEX (`; a stray back-quote later on the line can hide a list.
+- No index names after `DROP INDEX` or `FORCE INDEX (`; where a stray back-quote makes a line read two ways, no list opens.
+- On MariaDB, of two tables whose names differ only by letter case, columns load for one of the two.
 
 ## [1.7.0] - 2026-11-24
 
