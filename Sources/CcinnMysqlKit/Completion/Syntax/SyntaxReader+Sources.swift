@@ -52,20 +52,22 @@ extension SyntaxReader {
         var list = list
         while true {
             if accept(",") {
-                list.conditions = []
-                readSource(block, list, .comma)
+                readListedSource(block, &list)
             } else if startsJoin {
                 readJoin(block, &list)
             } else if word == "ON", word(after: 1) != "DUPLICATE" {
-                _ = list.conditions.popLast()
-                readJoinCondition(block, list)
+                readJoinCondition(block, &list)
             } else if word == "USING" {
-                _ = list.conditions.popLast()
-                readJoinColumns(list)
+                readJoinColumns(&list)
             } else {
                 return
             }
         }
+    }
+
+    private mutating func readListedSource(_ block: Int, _ list: inout SourceList) {
+        list.conditions = []
+        readSource(block, list, .comma)
     }
 
     private mutating func readJoin(_ block: Int, _ list: inout SourceList) {
@@ -78,7 +80,8 @@ extension SyntaxReader {
         readSource(block, list, .join)
     }
 
-    private mutating func readJoinCondition(_ block: Int, _ list: SourceList) {
+    private mutating func readJoinCondition(_ block: Int, _ list: inout SourceList) {
+        _ = list.conditions.popLast()
         next()
         var context = ExpressionContext(clause: .on, block: block)
         context.isJoinCondition = true
@@ -87,7 +90,8 @@ extension SyntaxReader {
         readExpression(context)
     }
 
-    private mutating func readJoinColumns(_ list: SourceList) {
+    private mutating func readJoinColumns(_ list: inout SourceList) {
+        _ = list.conditions.popLast()
         next()
         offer(.nothing)
         _ = readNames { (names: [String]) -> CompletionPosition.Slot in .column(.using, listed: names) }
@@ -97,34 +101,48 @@ extension SyntaxReader {
     // MARK: One source
 
     private mutating func readSource(_ block: Int, _ list: SourceList, _ introduction: Introduction) {
-        let role: CompletionPosition.TableRole
-        switch introduction {
-        case .first: role = list.role
-        case .comma: role = .from
-        case .join: role = .join
-        }
-        if case .first = introduction { offer(.table(role), list.openers) } else { offer(.table(role), ["LATERAL"]) }
-        let start = index
+        if atEnd { offerSource(list, introduction) }
         // `{ OJ a LEFT JOIN b ON … }`
         if accept("{") { accept("OJ") }
         switch word {
         case "(":
             readSourceParentheses(block, list, introduction)
         case "LATERAL":
-            next()
-            offer(.nothing)
-            readDerived(block, list, introduction, nesting: .lateral, from: start)
+            readLateral(block, list, introduction)
         case "DUAL":
             next()
-            offer(.keywords, list.followers.filter { !CompletionKeywords.joinPhrases.contains($0) })
+            if atEnd { offerKeywords(list.followers.filter { !CompletionKeywords.joinPhrases.contains($0) }) }
         default:
-            if isName { readTableOrFunction(block, list, introduction, role: role) }
+            if isName { readTableOrFunction(block, list, introduction) }
         }
     }
 
-    private mutating func readTableOrFunction(_ block: Int, _ list: SourceList, _ introduction: Introduction,
-                                              role: CompletionPosition.TableRole) {
+    private func role(of list: SourceList, _ introduction: Introduction) -> CompletionPosition.TableRole {
+        switch introduction {
+        case .first: list.role
+        case .comma: .from
+        case .join: .join
+        }
+    }
+
+    private mutating func offerSource(_ list: SourceList, _ introduction: Introduction) {
+        if case .first = introduction {
+            offer(.table(list.role), list.openers)
+        } else {
+            offer(.table(role(of: list, introduction)), ["LATERAL"])
+        }
+    }
+
+    private mutating func readLateral(_ block: Int, _ list: SourceList, _ introduction: Introduction) {
         let start = index
+        next()
+        if atEnd { offerKeywords([]) }
+        readDerived(block, list, introduction, nesting: .lateral, from: start)
+    }
+
+    private mutating func readTableOrFunction(_ block: Int, _ list: SourceList, _ introduction: Introduction) {
+        let start = index
+        let role = role(of: list, introduction)
         let path = readPath(of: .table(role))
         guard path.isComplete else { return }
         var kind = SQLOutline.Source.Kind.table(path: path.parts)
@@ -191,12 +209,16 @@ extension SyntaxReader {
     }
 
     private mutating func readDerivedQuery(_ block: Int, _ introduction: Introduction, nesting: SQLOutline.Nesting) -> Int? {
-        offer(nesting == .lateral ? .keywords : .table(introduction.isJoin ? .join : .from), CompletionKeywords.queryStarters)
+        if atEnd { offerDerived(introduction, nesting) }
         guard word == "WITH" || startsQueryTerm else { return nil }
         let body = openBlock(.select, nesting: nesting, parent: block)
         readQuery(body)
         closeBlock(body)
         return body
+    }
+
+    private mutating func offerDerived(_ introduction: Introduction, _ nesting: SQLOutline.Nesting) {
+        offer(nesting == .lateral ? .keywords : .table(introduction.isJoin ? .join : .from), CompletionKeywords.queryStarters)
     }
 
     // MARK: After a source
@@ -239,9 +261,12 @@ extension SyntaxReader {
     private mutating func offerAfterSource(_ added: SQLOutline.Source, _ list: SourceList, path: [String]?, _ parts: SourceParts) {
         guard atEnd else { return }
         var keywords = afterSource(list)
-        if case .function = added.kind {
-            // Its alias is not optional.
-            offer(.keywords, added.alias == nil ? ["AS"] : keywords)
+        switch added.kind {
+        case .table: break
+        case .derived, .function:
+            // Their alias is not optional.
+            let operators: [String] = list.isParenthesized ? CompletionKeywords.setOperations : []
+            offer(.keywords, added.alias == nil ? ["AS"] + operators : keywords)
             return
         }
         if added.alias == nil, !parts.hasHints { keywords.append("AS") }

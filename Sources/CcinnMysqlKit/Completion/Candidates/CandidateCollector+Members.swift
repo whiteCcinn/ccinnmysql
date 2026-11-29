@@ -103,7 +103,7 @@ extension CandidateCollector {
         case let .table(role):
             guard let database = path.last else { return }
             let writer = tableWriter(role)
-            addObjects(of: database, writer) { (index: SchemaIndex) -> [CompletionSegment] in role == .view ? [index.views] : [index.tables, index.views] }
+            addObjects(of: database, writer) { (index: SchemaIndex) -> [CompletionSegment] in Self.segments(of: index, role) }
         case .procedure:
             guard let database = path.last else { return }
             addObjects(of: database) { (index: SchemaIndex) -> [CompletionSegment] in [index.procedures] }

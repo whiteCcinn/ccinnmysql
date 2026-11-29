@@ -16,13 +16,15 @@ extension CandidateCollector {
         switch role {
         case .from: boosts = boostsForSelectedColumns()
         case .join: boosts = addJoins()
-        case .target, .view, .source: break
+        case .target, .base, .view, .source: break
         }
         if let index = schema.currentIndex {
             if role != .view {
                 add(index.tables, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.tables), finish: finish)
             }
-            add(index.views, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.views), finish: finish)
+            if role != .base {
+                add(index.views, relevance: CompletionRelevance.table, boosts: boosts.positions(in: index.views), finish: finish)
+            }
         } else if let current = schema.currentDatabase {
             scope.needsDatabase(current)
         }
@@ -76,7 +78,7 @@ extension CandidateCollector {
         let minimumPrefix = context.isWidened || current == nil ? 0 : 3
         for (key, index) in schema.indexes.sorted(by: { $0.key < $1.key }) where key != current {
             let isSystem = SchemaInfo.systemSchemas.contains(key)
-            for segment in role == .view ? [index.views] : [index.tables, index.views] {
+            for segment in Self.segments(of: index, role) {
                 var part = CompletionPart(segment, relevance: isSystem ? relevance - 1 : relevance)
                 part.minimumPrefix = minimumPrefix
                 part.bestMatch = .laterWord
@@ -85,6 +87,15 @@ extension CandidateCollector {
                 part.finish = { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item, in: index.database) }
                 parts.append(part)
             }
+        }
+    }
+
+    /// The tables and views of `index` that can stand as `role`.
+    static func segments(of index: SchemaIndex, _ role: CompletionPosition.TableRole) -> [CompletionSegment] {
+        switch role {
+        case .view: [index.views]
+        case .base: [index.tables]
+        case .from, .join, .target, .source: [index.tables, index.views]
         }
     }
 

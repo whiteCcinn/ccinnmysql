@@ -2,7 +2,7 @@ import Foundation
 
 /// One statement's significant tokens, with the words its grammar turns on decoded once. Every lookup is in bounds:
 /// past either end there is an empty word and no name.
-struct SyntaxTokens: Sendable {
+final class SyntaxTokens: Sendable {
     let lexer: SQLLexer
     let tokens: [SQLToken]
     /// Unquoted words in upper case, punctuation and operators as written; empty for literals and quoted names.
@@ -18,7 +18,7 @@ struct SyntaxTokens: Sendable {
 
     var count: Int { tokens.count }
 
-    private static func word(of token: SQLToken, _ lexer: SQLLexer) -> String {
+    static func word(of token: SQLToken, _ lexer: SQLLexer) -> String {
         switch token.kind {
         case .keyword, .identifier, .punctuation, .operator:
             let lower = max(0, min(token.range.lowerBound, lexer.units.count))
@@ -69,6 +69,12 @@ struct SyntaxTokens: Sendable {
     func isLast(_ index: Int) -> Bool { index + 1 >= tokens.count }
 
     func isString(at index: Int) -> Bool { kind(at: index) == .string }
+
+    /// `@x`, not `@@x`.
+    func isUserVariable(at index: Int) -> Bool {
+        guard kind(at: index) == .variable, lexer.units.indices.contains(start(of: index) + 1) else { return false }
+        return lexer.units[start(of: index) + 1] != 0x40
+    }
 
     /// A quoted name, or a word that may be a name. A reserved word before a dot that touches it is meant as a name.
     func isName(at index: Int) -> Bool {

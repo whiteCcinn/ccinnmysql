@@ -33,6 +33,8 @@ struct CompletionPosition: Sendable, Equatable {
         case join
         /// `UPDATE |`, `INSERT INTO |`, `TRUNCATE |`, `ALTER TABLE |`, `DESCRIBE |`, …: an existing base table.
         case target
+        /// `ALTER TABLE |`, `TRUNCATE |`, `REFERENCES |`: a table, and no view.
+        case base
         /// `DROP VIEW |`, `SHOW CREATE VIEW |`.
         case view
         /// `FOR UPDATE OF |`, `DELETE | FROM …`: a source of the block, by its alias or name.

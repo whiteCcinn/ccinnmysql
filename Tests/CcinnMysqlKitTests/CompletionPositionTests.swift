@@ -124,6 +124,18 @@ struct CompletionPositionTests {
         """)
     }
 
+    /// Every derived table must have an alias.
+    @Test func derivedTablesNeedTheirAlias() {
+        Self.check("""
+        SELECT * FROM (SELECT 1) | => keywords ; ^AS, -WHERE, -JOIN
+        SELECT * FROM (SELECT 1) d | => keywords ; ^WHERE, JOIN, -AS
+        SELECT * FROM t JOIN (SELECT 1) | => keywords ; ^AS, -ON
+        SELECT * FROM t JOIN (SELECT 1) d | => keywords ; ^ON, USING
+        SELECT * FROM t JOIN LATERAL (SELECT 1) | => keywords ; ^AS, -ON
+        SELECT * FROM ((SELECT 1) | => keywords ; UNION ALL, AS, -WHERE
+        """)
+    }
+
     /// Parentheses around a column change nothing; in rows, the columns at the same place are compared.
     @Test func comparedColumnsInParentheses() {
         Self.check("""
@@ -321,7 +333,6 @@ struct CompletionPositionTests {
         SELECT * FROM a RIGHT JOIN b USING (x) | => keywords ; ^WHERE
         SELECT * FROM a JOIN b x | => keywords ; ^ON, USING, -AS
         SELECT * FROM a CROSS JOIN b x | => keywords ; ^WHERE, -ON
-        SELECT * FROM (SELECT 1) | => keywords ; AS, WHERE
         SELECT * FROM (SELECT 1) AS | => nothing
         SELECT * FROM (SELECT 1) d | => keywords ; ^WHERE, JOIN
         SELECT * FROM a, LATERAL | => nothing
@@ -554,7 +565,7 @@ struct CompletionPositionTests {
         CREATE TABLE IF NOT EXISTS | => nothing
         CREATE TABLE shop.| => nothing
         CREATE TABLE t | => keywords ; LIKE, AS
-        CREATE TABLE t LIKE | => table.target
+        CREATE TABLE t LIKE | => table.base
         CREATE TABLE t (| => keywords ; ^PRIMARY KEY, INDEX, UNIQUE KEY, FOREIGN KEY, CONSTRAINT
         CREATE TABLE t (id | => dataType ; ^INT, BIGINT, VARCHAR
         CREATE TABLE t (id INT | => keywords ; ^NOT NULL, DEFAULT, AUTO_INCREMENT, COMMENT, UNSIGNED
@@ -570,7 +581,7 @@ struct CompletionPositionTests {
         CREATE TABLE t (id INT, a INT, KEY k (id, | => column.ddl(t)[id]
         CREATE TABLE t (id INT, CONSTRAINT c | => keywords ; ^PRIMARY KEY, FOREIGN KEY, CHECK
         CREATE TABLE t (id INT, FOREIGN KEY (id) | => keywords ; ^REFERENCES
-        CREATE TABLE t (id INT, FOREIGN KEY (id) REFERENCES | => table.target
+        CREATE TABLE t (id INT, FOREIGN KEY (id) REFERENCES | => table.base
         CREATE TABLE t (id INT, FOREIGN KEY (id) REFERENCES p (| => column.ddl(p)
         CREATE TABLE t (id INT, FOREIGN KEY (id) REFERENCES p (id) | => keywords ; ^ON DELETE, ON UPDATE
         CREATE TABLE t (id INT, FOREIGN KEY (id) REFERENCES p (id) ON | => keywords ; ^DELETE, UPDATE
@@ -608,8 +619,8 @@ struct CompletionPositionTests {
         CREATE UNIQUE | => keywords ; ^INDEX
         CREATE INDEX | => keywords
         CREATE INDEX i | => keywords ; ^ON
-        CREATE INDEX i ON | => table.target
-        CREATE INDEX i USING BTREE ON us| => table.target
+        CREATE INDEX i ON | => table.base
+        CREATE INDEX i USING BTREE ON us| => table.base
         CREATE INDEX i ON t | => nothing
         CREATE INDEX i ON t (| => column.ddl(t)
         CREATE INDEX i ON shop.t (a, | => column.ddl(shop.t)[a]
@@ -617,8 +628,8 @@ struct CompletionPositionTests {
         CREATE INDEX i ON t (a) | => keywords ; COMMENT
         CREATE TRIGGER t | => keywords ; ^BEFORE INSERT ON
         CREATE TRIGGER t BEFORE | => keywords ; ^INSERT ON
-        CREATE TRIGGER t BEFORE INSERT ON | => table.target
-        CREATE DEFINER = CURRENT_USER TRIGGER t BEFORE UPDATE ON us| => table.target
+        CREATE TRIGGER t BEFORE INSERT ON | => table.base
+        CREATE DEFINER = CURRENT_USER TRIGGER t BEFORE UPDATE ON us| => table.base
         CREATE DEFINER = `a`@`%` PROCEDURE | => keywords
         CREATE TRIGGER t BEFORE INSERT ON o | => keywords ; ^FOR EACH ROW
         CREATE TRIGGER t BEFORE INSERT ON o FOR EACH ROW | => statementStart ; ^BEGIN
@@ -635,7 +646,7 @@ struct CompletionPositionTests {
         CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO | => statementStart
         CREATE USER 'a'@'%' IDENTIFIED | => keywords ; BY, WITH
         IF a = 1 THEN SELECT * FROM | => table.from
-        BEGIN | => statementStart ; WORK, SELECT
+        BEGIN | => keywords ; ^WORK
         DECLARE x | => dataType
         """)
     }
@@ -643,7 +654,7 @@ struct CompletionPositionTests {
     @Test func alterTables() {
         Self.check("""
         ALTER | => keywords ; ^TABLE
-        ALTER TABLE | => table.target
+        ALTER TABLE | => table.base
         ALTER TABLE t | => keywords ; ^ADD COLUMN, DROP COLUMN, MODIFY COLUMN, CHANGE COLUMN, RENAME COLUMN, ADD INDEX, ENGINE
         ALTER TABLE t ADD | => keywords ; ^COLUMN, INDEX, UNIQUE INDEX, PRIMARY KEY, CONSTRAINT
         ALTER TABLE t ADD COLUMN | => keywords ; IF NOT EXISTS
@@ -655,7 +666,7 @@ struct CompletionPositionTests {
         ALTER TABLE t ADD UNIQUE (a, | => column.ddl(t)[a]
         ALTER TABLE t ADD PRIMARY KEY (| => column.ddl(t)
         ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (| => column.ddl(t)
-        ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES | => table.target
+        ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES | => table.base
         ALTER TABLE t DROP | => column.ddl(t) ; ^COLUMN, INDEX, PRIMARY KEY, FOREIGN KEY
         ALTER TABLE t DROP COLUMN | => column.ddl(t)
         ALTER TABLE t DROP INDEX | => index(t)
@@ -679,7 +690,7 @@ struct CompletionPositionTests {
         ALTER TABLE t CONVERT TO CHARACTER SET | => characterSet
         ALTER TABLE t ENGINE = | => engine
         ALTER TABLE t ALGORITHM = | => keywords ; ^INSTANT
-        ALTER TABLE t ORDER BY | => operand(orderBy) item
+        ALTER TABLE t ORDER BY | => column.ddl(t)
         ALTER TABLE t ADD COLUMN a INT, | => keywords ; ^ADD COLUMN
         ALTER TABLE t ADD COLUMN a INT, DROP COLUMN | => column.ddl(t)
         ALTER TABLE shop.t DROP COLUMN | => column.ddl(shop.t)
@@ -691,12 +702,12 @@ struct CompletionPositionTests {
     @Test func dropsAndTheLike() {
         Self.check("""
         DROP | => keywords ; ^TABLE, VIEW, INDEX, DATABASE, PROCEDURE
-        DROP TABLE | => table.target ; ^IF EXISTS
-        DROP TABLE IF EXISTS | => table.target ; none
+        DROP TABLE | => table.base ; ^IF EXISTS
+        DROP TABLE IF EXISTS | => table.base ; none
         DROP TABLE IF | => keywords ; ^EXISTS
-        DROP TABLE a, | => table.target
+        DROP TABLE a, | => table.base
         DROP TABLE a | => keywords ; CASCADE
-        DROP TEMPORARY TABLE | => table.target
+        DROP TEMPORARY TABLE | => table.base
         DROP VIEW | => table.view
         DROP VIEW IF EXISTS a, | => table.view
         DROP DATABASE | => database
@@ -705,9 +716,9 @@ struct CompletionPositionTests {
         DROP INDEX | ON shop.t => index(shop.t)
         DROP INDEX | => keywords ; IF EXISTS
         DROP INDEX i | => keywords ; ^ON
-        DROP INDEX i ON us| => table.target
-        TRUNCATE | => table.target ; ^TABLE
-        TRUNCATE TABLE | => table.target
+        DROP INDEX i ON us| => table.base
+        TRUNCATE | => table.base ; ^TABLE
+        TRUNCATE TABLE | => table.base
         TRUNCATE t | => nothing
         RENAME | => keywords ; ^TABLE
         RENAME TABLE | => table.target

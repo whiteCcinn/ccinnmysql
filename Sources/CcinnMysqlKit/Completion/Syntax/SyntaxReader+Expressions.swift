@@ -381,26 +381,26 @@ extension SyntaxReader {
         let current = word
         if !state.cases.isEmpty, readCaseWord(current, &state) { return true }
         if readOperandPrefix(current, &state) { return true }
-        switch current {
-        case "EXISTS":
-            next()
-            offer(.nothing)
-            readQueryParentheses(context)
+        if current == "EXISTS" {
+            readQueryOperand(context)
             state.finishOperand()
             state.isCompared = true
             return true
-        case "ANY", "SOME", "ALL":
-            guard state.allowsQuantifier, word(after: 1) == "(" || source.isLast(index) else { break }
-            next()
-            offer(.nothing)
-            readQueryParentheses(context)
+        }
+        if state.allowsQuantifier, CompletionKeywords.quantifiers.contains(current), word(after: 1) == "(" || source.isLast(index) {
+            readQueryOperand(context)
             state.finishOperand()
             state.finishPredicate(.predicate)
             return true
-        default:
-            break
         }
         return readNameOrWord(current, &state, context)
+    }
+
+    /// `EXISTS (SELECT …)`, `ANY (SELECT …)`.
+    private mutating func readQueryOperand(_ context: ExpressionContext) {
+        next()
+        if atEnd { offerKeywords([]) }
+        readQueryParentheses(context)
     }
 
     /// Words before an operand: CASE, NOT, INTERVAL, DISTINCT, …. An operator where an operand should be is skipped.
@@ -829,12 +829,17 @@ extension SyntaxReader {
     /// end an expression.
     mutating func readUnknown(_ block: Int, followers: [String]) {
         let start = index
+        readExpression(Self.unknownContext(block, followers))
+        if index == start { readAnything(block) }
+        if atEnd { offerKeywords(followers) }
+    }
+
+    /// A function of its own, as `offerKeywords` is, for the frame of `readUnknown`, which queries recurse through.
+    private static func unknownContext(_ block: Int, _ followers: [String]) -> ExpressionContext {
         var context = ExpressionContext(clause: .other, block: block)
         context.startsItem = false
         context.followers = followers
-        readExpression(context)
-        if index == start { readAnything(block) }
-        offer(.keywords, followers)
+        return context
     }
 
     /// A query starts here. `VALUES(a)` in an assignment is the function.

@@ -281,6 +281,8 @@ extension SyntaxReader {
         default: break
         }
         if word == "VARYING" { next() }
+        // These are nothing without their parentheses.
+        if CompletionKeywords.typesWithArguments.contains(first) { offer(.nothing) }
         skipParentheses()
         return first
     }

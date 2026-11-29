@@ -23,7 +23,7 @@ public enum CompletionEngine {
                                 limit: Int = defaultLimit) -> CompletionResult {
         let lexer = SQLLexer(request.text, mode: options.lexingMode)
         let cursor = max(0, min(request.cursor, lexer.units.count))
-        let tokens = statementTokens(around: cursor, lexer)
+        let tokens = Array(SQLOutline.statementTokens(lexer.tokens(), around: cursor, lexer: lexer))
         guard !isInsideText(cursor, tokens, lexer), let name = nameAtCursor(tokens: tokens, cursor: cursor, lexer: lexer) else {
             return .empty(at: cursor)
         }
@@ -40,15 +40,6 @@ public enum CompletionEngine {
                                 items: CompletionRanking.rank(pool, prefix: name.prefix, limit: limit, quoted: name.isQuoted),
                                 missingColumns: candidates.missingColumns, missingDatabases: candidates.missingDatabases,
                                 autoOpen: candidates.autoOpen, isQuoted: name.isQuoted, allowsNumericName: allowsNumericName, pool: pool)
-    }
-
-    /// The tokens of the statement the cursor is in, without its `;`.
-    private static func statementTokens(around cursor: Int, _ lexer: SQLLexer) -> [SQLToken] {
-        let tokens = lexer.tokens()
-        func isSemicolon(_ token: SQLToken) -> Bool { token.kind == .punctuation && lexer.units[token.range.lowerBound] == 0x3B }
-        let start = tokens.last { isSemicolon($0) && $0.range.upperBound <= cursor }?.range.upperBound ?? 0
-        let end = tokens.first { isSemicolon($0) && $0.range.lowerBound >= cursor }?.range.lowerBound ?? lexer.units.count
-        return tokens.filter { $0.range.lowerBound >= start && $0.range.upperBound <= end }
     }
 
     /// Nothing is completed inside strings and comments.

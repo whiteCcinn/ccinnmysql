@@ -796,6 +796,23 @@ struct CompletionCandidatesTests {
         #expect(Self.labels("SET @x = su|", invocation: 2).contains("SUM"), "asked twice, everything is offered")
     }
 
+    @Test func tablesThatMustBeNoViews() {
+        let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop", "crm"],
+                                    objectsByDatabase: ["shop": [.init(name: "orders", kind: .table), .init(name: "orders_view", kind: .view)],
+                                                        "crm": [.init(name: "contacts", kind: .table), .init(name: "contacts_view", kind: .view)]],
+                                    columnsByTable: [:])
+        for text in ["TRUNCATE |", "TRUNCATE TABLE |", "DROP TABLE |", "DROP TABLE a, |", "ALTER TABLE |", "CREATE INDEX i ON |", "CREATE TABLE t LIKE |",
+                     "CREATE TABLE t (a INT REFERENCES |", "CREATE TRIGGER t BEFORE INSERT ON |"] {
+            let labels = Self.labels(text, schema: schema)
+            #expect(labels.contains("orders") && !labels.contains("orders_view"), "\(text)")
+        }
+        #expect(Self.labels("DROP TABLE crm.|", schema: schema) == ["contacts"])
+        #expect(!Self.labels("DROP TABLE conta|", schema: schema).contains("crm.contacts_view"))
+        for text in ["INSERT INTO |", "SHOW CREATE TABLE |", "SELECT * FROM |", "LOCK TABLES |", "DROP VIEW |"] {
+            #expect(Self.labels(text, schema: schema).contains("orders_view"), "\(text)")
+        }
+    }
+
     // MARK: Names of the query's own tables
 
     @Test func lockedAndDeletedTablesAreThoseOfTheQuery() {

@@ -6,7 +6,7 @@ extension SyntaxReader {
     mutating func readQuery(_ block: Int) {
         if word == "WITH" { readWith(block) }
         guard startsQueryTerm else {
-            offer(.keywords, CompletionKeywords.queryStarters.filter { $0 != "WITH" })
+            if atEnd { offerKeywords(CompletionKeywords.afterSetQuantifier) }
             return
         }
         blocks[block].verb = .select
@@ -53,12 +53,16 @@ extension SyntaxReader {
             readTableTerm(block)
             readClauses(block, resultOf: result)
         default:
-            readParentheses { (reader: inout SyntaxReader) -> Void in
-                reader.readQuery(block)
-                reader.closeBlock(block)
-            }
-            offer(.keywords, followers(CompletionKeywords.afterQuery, block))
+            readNestedQuery(block)
         }
+    }
+
+    private mutating func readNestedQuery(_ block: Int) {
+        readParentheses { (reader: inout SyntaxReader) -> Void in
+            reader.readQuery(block)
+            reader.closeBlock(block)
+        }
+        if atEnd { offerKeywords(followers(CompletionKeywords.afterQuery, block)) }
     }
 
     private mutating func readTableTerm(_ block: Int) {
@@ -277,11 +281,16 @@ extension SyntaxReader {
         if CompletionKeywords.setOperators.contains(word) || startsStatement || endsQuery { return false }
         let keywords = followers(CompletionKeywords.afterSource, block)
         if startsJoin || (word == "," && !blocks[block].sources.isEmpty) {
-            readJoins(block, SourceList(followers: keywords))
+            readMoreSources(block, keywords)
         } else {
             readUnknown(block, followers: keywords)
         }
         return true
+    }
+
+    /// Joins after a clause that ended before them. A function of its own for the frames of nested queries.
+    private mutating func readMoreSources(_ block: Int, _ followers: [String]) {
+        readJoins(block, SourceList(followers: followers))
     }
 
     /// `keywords`, and what may follow the statement's query if `block` is at its level.

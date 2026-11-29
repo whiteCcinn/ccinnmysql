@@ -26,12 +26,16 @@ struct SyntaxReader {
         var isNewName = false
     }
 
+    /// What has a body, by what it can run: a procedure or event, a function or trigger.
+    enum Routine { case procedure, function }
+
     let source: SyntaxTokens
     var index = 0
     /// Open parentheses.
     var depth = 0
     var blocks: [SQLOutline.Block]
-    private(set) var found: Found?
+    /// The first note. In an array, not inline: in a debug build every call copies the reader onto the stack.
+    private var notes: [Found] = []
     /// Words that can continue the keywords read last (`DROP` → `COLUMN`), offered before the rest.
     private var continuations: [String] = []
     /// The names the list being read holds so far.
@@ -46,6 +50,14 @@ struct SyntaxReader {
     var queryTail: (depth: Int, keywords: [String])?
     /// What the next statement is nested in: a trigger's body sees the rows NEW and OLD.
     var statementNesting: (nesting: SQLOutline.Nesting, parent: Int?) = (.statement, nil)
+    /// Whose body is being read, if any: there BEGIN starts no transaction.
+    var routine: Routine?
+    /// What encloses the statement being read in a body: BEGIN, IF, CASE, WHILE, LOOP, REPEAT.
+    var openStatements: [String] = []
+    /// Only DECLARE has been read since the last BEGIN.
+    var takesDeclarations = false
+    /// The BEGIN that comes next is of a DECLARE … HANDLER.
+    var opensHandler = false
 
     init(_ source: SyntaxTokens) {
         self.source = source
@@ -80,16 +92,24 @@ struct SyntaxReader {
 
     // MARK: Positions
 
+    var found: Found? { notes.first }
+
     /// Notes what may stand at the end of the tokens, if this is it.
     mutating func offer(_ slot: CompletionPosition.Slot, _ keywords: [String] = [], block: Int? = nil, isNewName: Bool = false) {
-        guard atEnd, found == nil else { return }
+        guard atEnd, notes.isEmpty else { return }
         let all = continuations + keywords
-        found = Found(slot: slot == .nothing && !all.isEmpty ? .keywords : slot, keywords: all, block: block, isNewName: isNewName)
+        notes = [Found(slot: slot == .nothing && !all.isEmpty ? .keywords : slot, keywords: all, block: block, isNewName: isNewName)]
+    }
+
+    /// `keywords` and nothing else. Its frame holds the slot, not that of the caller.
+    mutating func offerKeywords(_ keywords: [String]) {
+        offer(.nothing, keywords)
     }
 
     /// The longest of `phrases` that stands here, consumed. When the tokens end inside phrases, what completes them is
-    /// offered: alone, or before what the caller offers if the words read are a phrase already.
-    mutating func acceptPhrase(_ phrases: KeywordPhrases) -> String? {
+    /// offered, if it makes a phrase that `isOffered`: alone, or before what the caller offers if the words read are a
+    /// phrase already.
+    mutating func acceptPhrase(_ phrases: KeywordPhrases, offering isOffered: (String) -> Bool = { _ in true }) -> String? {
         guard phrases.starts.contains(word) else { return nil }
         var candidates = Array(phrases.texts.indices)
         var matched: Int?
@@ -106,7 +126,7 @@ struct SyntaxReader {
             if let whole = candidates.first(where: { phrases.words[$0].count == length }) { matched = whole }
         }
         if atEnd {
-            let longer = candidates.filter { phrases.words[$0].count > length }
+            let longer = candidates.filter { phrases.words[$0].count > length && isOffered(phrases.texts[$0]) }
             let rests = longer.map { (candidate: Int) -> String in phrases.words[candidate].dropFirst(length).joined(separator: " ") }
             guard let matched, phrases.words[matched].count == length else {
                 offer(.keywords, rests)
@@ -150,7 +170,7 @@ struct SyntaxReader {
         depth += 1
         body(&self)
         // What stands after the parenthesis cannot stand in it.
-        offer(.nothing)
+        if atEnd { offerKeywords([]) }
         depth -= 1
         accept(")")
     }
@@ -206,8 +226,9 @@ struct SyntaxReader {
                 } else if reader.endsParentheses || reader.word == "AS" {
                     return
                 } else {
+                    let isFollower = followers.contains(reader.word)
                     reader.skipAnything()
-                    reader.offer(.keywords, followers)
+                    reader.offer(.nothing, isFollower ? [] : followers)
                 }
             }
         }
@@ -261,7 +282,7 @@ struct SyntaxReader {
             let isSeparated = accept(";")
             if !isSeparated, index == start { next() }
             if atEnd {
-                if isSeparated { offer(.statementStart, CompletionKeywords.statementStarters) }
+                if isSeparated { offer(.statementStart, starters()) }
                 return
             }
             block = openStatementBlock(after: block)
