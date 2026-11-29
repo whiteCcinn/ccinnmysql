@@ -87,6 +87,16 @@ final class CompletionSegment: Sendable {
 
     func contains(lowercased name: String) -> Bool { indexByName[name] != nil }
 
+    /// One of its items is a name, and this one.
+    func hasName(lowercased name: String) -> Bool {
+        if findsByName { return indexByName[name].map { items[$0].kind.isName } ?? false }
+        return items.contains { $0.kind.isName && $0.label.utf8.count == name.utf8.count && $0.label.lowercased() == name }
+    }
+
+    func hasName(beginningWith needle: CompletionNeedle) -> Bool {
+        items.indices.contains { items[$0].kind.isName && keys.match($0, needle) >= .prefix }
+    }
+
     /// The typed letters are matched with a part of the label only, so they can never be all of it.
     func matchesPart(at index: Int) -> Bool { !matchedParts.isEmpty && matchedParts[index] != nil }
 

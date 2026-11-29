@@ -85,6 +85,18 @@ final class CompletionPool: Sendable {
         self.init(parts: [CompletionPart(segment)], usage: usage)
     }
 
+    /// What the names offered here say about a quoted text, in any letter case.
+    func answers(_ question: CompletionNames.Question) -> Bool {
+        switch question {
+        case let .whole(name):
+            let lowered = name.lowercased()
+            return parts.contains { $0.labelPrefix.isEmpty && $0.segment.hasName(lowercased: lowered) }
+        case let .beginning(typed):
+            let needle = CompletionNeedle(typed)
+            return parts.contains { $0.labelPrefix.isEmpty && $0.segment.hasName(beginningWith: needle) }
+        }
+    }
+
     init(parts: [CompletionPart], usage: CompletionUsage) {
         self.parts = parts.filter { !$0.segment.items.isEmpty }
         self.usage = CompletionUsageIndex.index(of: usage)

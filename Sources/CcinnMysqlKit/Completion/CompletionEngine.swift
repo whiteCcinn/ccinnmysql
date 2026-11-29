@@ -21,14 +21,62 @@ public enum CompletionEngine {
 
     public static func complete(_ request: CompletionRequest, schema: SchemaSnapshot, options: CompletionOptions = CompletionOptions(),
                                 limit: Int = defaultLimit) -> CompletionResult {
-        let reading = Reading(request, options.lexingMode)
-        let (lexer, cursor) = (reading.lexer, reading.cursor)
-        let tokens = statementTokens(around: cursor, lexer)
+        let mode = options.lexingMode
+        var lexer = SQLLexer(request.text, mode: mode)
+        var tokens = lexer.tokens()
+        let cursor = max(0, min(request.cursor, lexer.units.count))
+        var openQuote: Int?
+        // A quote without a closing one would swallow everything up to the next name's quote: the one open at the cursor is
+        // read as a blank, so the rest of the statement stays what it is.
+        var refused: Set<CompletionNames.Question> = []
+        for attempt in 0..<maxOpenQuotes {
+            guard let quote = quote(around: cursor, tokens) else { break }
+            var read: CompletionResult?
+            refused = []
+            let name = CompletionNames(lexer.units).quotedName(openedAt: quote, cursor: cursor, mode: mode) { (question: CompletionNames.Question) -> Bool in
+                // Whether the quotes hold a name is the position's business: the answer says it.
+                if read == nil, attempt < maxChecks {
+                    read = answer(request, lexer, tokens, cursor, openQuote: openQuote, refused: refused, schema, options, limit)
+                }
+                if read?.pool.answers(question) == true { return true }
+                refused.insert(question)
+                return false
+            }
+            if name?.isClosed == true {
+                if let read { return read }
+                break
+            }
+            var units = lexer.units
+            units[quote] = 0x20
+            lexer = SQLLexer(String(decoding: units, as: UTF16.self), mode: mode)
+            tokens = lexer.tokens()
+            openQuote = quote
+        }
+        return answer(request, lexer, tokens, cursor, openQuote: openQuote, refused: refused, schema, options, limit)
+    }
+
+    /// As many quotes at the cursor are read as open; for so many the answer says whether they hold a name.
+    private static let maxOpenQuotes = 8
+    private static let maxChecks = 2
+
+    /// Where the quoted name that the cursor is in, or right after, starts.
+    private static func quote(around cursor: Int, _ tokens: [SQLToken]) -> Int? {
+        let around = tokens.last { $0.range.lowerBound < cursor && cursor <= $0.range.upperBound }
+        guard let around, around.kind == .quotedIdentifier, !around.range.isEmpty else { return nil }
+        return around.range.lowerBound
+    }
+
+    /// The answer for the text as `lexer` reads it; `openQuote` opens a name there without closing it.
+    private static func answer(_ request: CompletionRequest, _ lexer: SQLLexer, _ allTokens: [SQLToken], _ cursor: Int, openQuote: Int?,
+                               refused: Set<CompletionNames.Question>, _ schema: SchemaSnapshot, _ options: CompletionOptions, _ limit: Int) -> CompletionResult {
+        let tokens = statementTokens(around: cursor, allTokens, lexer)
         guard !isInsideText(cursor, tokens, lexer), var name = nameAtCursor(tokens: tokens, cursor: cursor, lexer: lexer) else {
             return .empty(at: cursor)
         }
-        if let quote = reading.openQuote, name.replacementRange.lowerBound == quote + 1 {
-            name.replacementRange = quote..<name.replacementRange.upperBound
+        // A name with quotes of its own is another one.
+        let isOpen = !name.isQuoted && openQuote.map { name.replacementRange.lowerBound == $0 + 1 } ?? false
+        if isOpen {
+            name.replacementRange = (name.replacementRange.lowerBound - 1)..<name.replacementRange.upperBound
             name.isQuoted = true
             name.isNumber = false
         }
@@ -41,47 +89,18 @@ public enum CompletionEngine {
         let allowsNumericName = candidates.autoOpen == .immediately || position.isMember
         if name.isNumber, !allowsNumericName { return .empty(at: cursor) }
         let pool = CompletionPool(parts: candidates.parts, usage: options.usage)
-        let separated = name.replacementRange.isEmpty && CompletionNames(lexer.units).continuesName(at: cursor)
+        // Nothing of the name is typed yet, and a word follows at once.
+        let isEmpty = name.replacementRange.count == (isOpen ? 1 : 0)
+        let separated = isEmpty && CompletionNames(lexer.units).continuesName(at: name.replacementRange.upperBound)
         return CompletionResult(replacementRange: name.replacementRange, prefix: name.prefix,
                                 items: CompletionRanking.rank(pool, prefix: name.prefix, limit: limit, quoted: name.isQuoted, separated: separated),
                                 missingColumns: candidates.missingColumns, missingDatabases: candidates.missingDatabases,
-                                autoOpen: candidates.autoOpen, isQuoted: name.isQuoted, allowsNumericName: allowsNumericName, pool: pool)
-    }
-
-    /// The text of a request as tokens. A quote without a closing one would swallow everything up to the next name's quote:
-    /// the one open at the cursor is read as a blank, so the rest of the statement stays what it is.
-    private struct Reading {
-        let cursor: Int
-        private(set) var lexer: SQLLexer
-        /// Where the quote open at the cursor stands.
-        private(set) var openQuote: Int?
-
-        /// As many stray quotes are looked past.
-        private static let maxOpenQuotes = 8
-
-        init(_ request: CompletionRequest, _ mode: SQLLexingMode) {
-            lexer = SQLLexer(request.text, mode: mode)
-            cursor = max(0, min(request.cursor, lexer.units.count))
-            for _ in 0..<Self.maxOpenQuotes {
-                guard let quote = strayQuote() else { return }
-                var units = lexer.units
-                units[quote] = 0x20
-                lexer = SQLLexer(String(decoding: units, as: UTF16.self), mode: mode)
-                openQuote = quote
-            }
-        }
-
-        private func strayQuote() -> Int? {
-            let around = lexer.tokens().last { $0.range.lowerBound < cursor && cursor <= $0.range.upperBound }
-            guard let around, around.kind == .quotedIdentifier, lexer.units.indices.contains(around.range.lowerBound),
-                  !CompletionNames(lexer.units).isClosed(openedAt: around.range.lowerBound) else { return nil }
-            return around.range.lowerBound
-        }
+                                autoOpen: candidates.autoOpen, isQuoted: name.isQuoted, allowsNumericName: allowsNumericName, pool: pool,
+                                mode: options.lexingMode, refused: refused)
     }
 
     /// The tokens of the statement the cursor is in, without its `;`.
-    private static func statementTokens(around cursor: Int, _ lexer: SQLLexer) -> [SQLToken] {
-        let tokens = lexer.tokens()
+    private static func statementTokens(around cursor: Int, _ tokens: [SQLToken], _ lexer: SQLLexer) -> [SQLToken] {
         func isSemicolon(_ token: SQLToken) -> Bool { token.kind == .punctuation && lexer.units[token.range.lowerBound] == 0x3B }
         let start = tokens.last { isSemicolon($0) && $0.range.upperBound <= cursor }?.range.upperBound ?? 0
         let end = tokens.first { isSemicolon($0) && $0.range.lowerBound >= cursor }?.range.lowerBound ?? lexer.units.count
