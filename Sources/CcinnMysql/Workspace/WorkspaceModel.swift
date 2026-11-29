@@ -169,9 +169,7 @@ final class WorkspaceModel {
             defer { if objectLoadGenerations[database] == generation { objectLoads[database] = nil } }
             do {
                 let objects = try await client.objects(schema: database)
-                let list = await Task.detached(priority: .userInitiated) {
-                    CompletionObjectList(database: database, objects: objects.objects)
-                }.value
+                let list = await completionSchema.prepareList(of: database, objects: objects.objects)
                 guard objectLoadGenerations[database] == generation else { return }
                 databaseStates[database] = .loaded(objects)
                 completionSchema.objectsDidLoad(list)

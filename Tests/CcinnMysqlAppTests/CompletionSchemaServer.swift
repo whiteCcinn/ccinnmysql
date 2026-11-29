@@ -128,6 +128,62 @@ actor CompletionSchemaServer {
     }
 }
 
+/// Stands between the completion schema and `SchemaIndex.prepareColumns`: records what is prepared and where, and can
+/// make it wait.
+actor PreparationGate {
+    struct Call: Equatable {
+        let database: String
+        let tables: [String]
+    }
+
+    private(set) var calls: [Call] = []
+    private(set) var ranOnTheMainThread = false
+    private(set) var expired = 0
+    private var holds: (@Sendable (Call) -> Bool)?
+    private var waiting: [(id: Int, gate: CheckedContinuation<Void, Never>)] = []
+
+    var held: Int { waiting.count }
+
+    func hold(_ matching: @escaping @Sendable (Call) -> Bool = { _ in true }) { holds = matching }
+
+    func release() {
+        holds = nil
+        let open = waiting
+        waiting = []
+        for entry in open { entry.gate.resume() }
+    }
+
+    nonisolated var preparation: CompletionSchemaStore.Preparation {
+        { columns, index in
+            let isMain = pthread_main_np() != 0
+            await self.arrive(Call(database: index.database, tables: columns.keys.filter { $0.database == index.database.lowercased() }.map(\.table).sorted()),
+                              isMain: isMain)
+            index.prepareColumns(columns)
+        }
+    }
+
+    private func arrive(_ call: Call, isMain: Bool) async {
+        calls.append(call)
+        if isMain { ranOnTheMainThread = true }
+        guard holds?(call) == true else { return }
+        let id = calls.count
+        await withCheckedContinuation { gate in
+            waiting.append((id, gate))
+            // A gate nobody opens opens itself: the test fails instead of hanging.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                await self?.expire(id)
+            }
+        }
+    }
+
+    private func expire(_ id: Int) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        expired += 1
+        waiting.remove(at: index).gate.resume()
+    }
+}
+
 /// A completion schema on a scripted server, with a clock the test moves and object lists it hands over itself.
 @MainActor
 final class CompletionSchemaHarness {
@@ -138,11 +194,18 @@ final class CompletionSchemaHarness {
     var objectLists: [String: [DatabaseObject]] = [:]
     private(set) var listLoads: [String] = []
 
-    init(_ server: CompletionSchemaServer, opensTableFiles: Bool = false, namesAreCaseSensitive: Bool = false) {
+    init(_ server: CompletionSchemaServer, opensTableFiles: Bool = false, namesAreCaseSensitive: Bool = false,
+         prepare: CompletionSchemaStore.Preparation? = nil) {
         self.server = server
         let box = HarnessBox()
-        store = CompletionSchemaStore(loader: server.loader(opensTableFiles: opensTableFiles, namesAreCaseSensitive: namesAreCaseSensitive),
-                                      now: { box.harness?.now ?? Date() }, pause: { await server.didPause($0) })
+        let loader = server.loader(opensTableFiles: opensTableFiles, namesAreCaseSensitive: namesAreCaseSensitive)
+        let now: @MainActor () -> Date = { box.harness?.now ?? Date() }
+        let pause: @Sendable (Duration) async -> Void = { await server.didPause($0) }
+        if let prepare {
+            store = CompletionSchemaStore(loader: loader, now: now, pause: pause, prepare: prepare)
+        } else {
+            store = CompletionSchemaStore(loader: loader, now: now, pause: pause)
+        }
         box.harness = self
         store.loadObjectList = { [weak self] database, _ in await self?.loadList(database) }
     }
@@ -167,7 +230,8 @@ final class CompletionSchemaHarness {
     private func loadList(_ database: String) async {
         listLoads.append(database)
         await Task.yield()
-        if objectLists[database] != nil { publish(database) } else { store.objectsDidFail(database) }
+        guard let objects = objectLists[database] else { return store.objectsDidFail(database) }
+        store.objectsDidLoad(await store.prepareList(of: database, objects: objects))
     }
 
     func columns(_ database: String, _ table: String) -> [String]? {
