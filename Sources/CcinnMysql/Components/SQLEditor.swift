@@ -551,19 +551,19 @@ final class SQLTextView: NSTextView {
         guard let textStorage, textStorage.mutableString.isEqual(to: source), Self.contains(range, length: textStorage.length) else {
             return .textChanged
         }
-        guard replaceAsOneStep(range, with: replacement, actionName: actionName) else { return .readOnly }
-        select(selection)
+        guard replaceAsOneStep(range, with: replacement, actionName: actionName, selecting: selection) else { return .readOnly }
         return .replaced
     }
 
     /// Does what accepting a completion does, as an undo step of its own; `false` when the editor does not accept edits.
     func insertCompletion(_ edit: CompletionEdit) -> Bool {
         guard isEditable, !hasMarkedText(), let textStorage, Self.contains(edit.range, length: textStorage.length) else { return false }
-        if edit.replacesText(in: textStorage.mutableString) {
-            guard replaceAsOneStep(edit.range, with: edit.replacement, actionName: "Completion") else { return false }
+        let caret = NSRange(location: edit.caret, length: 0)
+        guard edit.replacesText(in: textStorage.mutableString) else {
+            select(caret)
+            return true
         }
-        select(NSRange(location: edit.caret, length: 0))
-        return true
+        return replaceAsOneStep(edit.range, with: edit.replacement, actionName: "Completion", selecting: caret)
     }
 
     /// Not NSMaxRange: `location + length` overflows (and traps) for NSNotFound.
@@ -571,18 +571,46 @@ final class SQLTextView: NSTextView {
         range.location >= 0 && range.length >= 0 && range.location <= length && range.length <= length - range.location
     }
 
-    private func replaceAsOneStep(_ range: NSRange, with replacement: String, actionName: String) -> Bool {
+    /// Replaces `range` and selects `selection`. Undoing restores the selection there was, redoing this one: left to itself,
+    /// the text view selects what it puts back, and the next key erases it.
+    private func replaceAsOneStep(_ range: NSRange, with replacement: String, actionName: String, selecting selection: NSRange) -> Bool {
+        let earlierSelection = selectedRange()
         breakUndoCoalescing()
         undoManager?.beginUndoGrouping()
         defer {
             undoManager?.endUndoGrouping()
             breakUndoCoalescing()
         }
+        // A step's parts are undone last to first, and redone first to last: one on either side of the text's own.
+        registerSelection(undoing: earlierSelection, redoing: nil)
         guard shouldChangeText(in: range, replacementString: replacement) else { return false }
         textStorage?.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: typingAttributes))
         didChangeText()
+        registerSelection(undoing: nil, redoing: selection)
         undoManager?.setActionName(actionName)
+        select(selection)
         return true
+    }
+
+    /// A part of the undo step being made that selects `undone` when it is undone and `redone` when it is redone.
+    ///
+    /// The undo manager, the window's, outlives this view and does not retain what it calls: the step keeps its target
+    /// alive, and that holds the view weakly.
+    private func registerSelection(undoing undone: NSRange?, redoing redone: NSRange?) {
+        let target = SelectionUndoTarget(view: self)
+        undoManager?.registerUndo(withTarget: target) { [target] _ in
+            MainActor.assumeIsolated {
+                guard let view = target.view else { return }
+                if let undone { view.select(undone) }
+                view.registerSelection(undoing: redone, redoing: undone)
+            }
+        }
+    }
+
+    private final class SelectionUndoTarget {
+        weak var view: SQLTextView?
+
+        init(view: SQLTextView) { self.view = view }
     }
 
     /// Selects `range`, as far as the text has it, and scrolls there.
