@@ -317,6 +317,49 @@ struct WindowCloseTests {
         window.close()
     }
 
+    // The connection stays open, so whatever a closed tab still sent would arrive.
+    @Test func aClosedTabSendsNothing() async throws {
+        let window = try await OpenWindow()
+        defer { window.remove() }
+        let workspace = try #require(window.workspace)
+        let tab = workspace.openSQL(text: "SELECT 'sent'")
+        #expect(await window.eventually { tab.lexingMode != nil })
+        workspace.closeSelectedTab()
+        tab.runAll()
+        tab.use(database: "shop")
+        workspace.openServer(section: .variables)
+        guard case let .server(server)? = workspace.selectedTab?.kind else {
+            Issue.record("no server tab")
+            return
+        }
+        await window.settle()
+        server.pendingAction = ServerModel.PendingAction(title: "", message: "", confirmLabel: "") {}
+        server.runPendingAction()
+        workspace.closeSelectedTab()
+        let statements = window.cluster.statements
+        // Longer than the Server tab waits before it refreshes after an action.
+        for _ in 0..<4 { await window.settle() }
+        #expect(window.cluster.statements == statements)
+        #expect(window.sent("'sent'") == 0 && window.sent("USE `shop`") == 0)
+        window.close()
+    }
+
+    // A CALL may change the sql_mode, so it is read again after one; a closed tab would connect again for it.
+    @Test func aClosedTabDoesNotReconnectToReadItsMode() async throws {
+        let window = try await OpenWindow(reply: Self.hangs)
+        defer { window.remove() }
+        let workspace = try #require(window.workspace)
+        let tab = workspace.openSQL(text: "CALL SLEEP_LONG()")
+        tab.runAll()
+        #expect(await window.eventually { window.sent("SLEEP") == 1 })
+        let reads = window.sent("@@SESSION.sql_mode")
+        workspace.closeSelectedTab()
+        #expect(await window.eventually { !tab.isRunning })
+        await window.settle()
+        #expect(window.sent("@@SESSION.sql_mode") == reads)
+        window.close()
+    }
+
     @Test func aClosedWindowOpensNoTabs() async throws {
         let window = try await OpenWindow()
         defer { window.remove() }
