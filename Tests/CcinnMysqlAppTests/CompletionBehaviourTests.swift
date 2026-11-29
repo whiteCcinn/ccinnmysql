@@ -493,6 +493,26 @@ extension CompletionPopupTests {
         #expect(harness.panel == nil)
     }
 
+    @Test func anAcceptedItemIsReportedOnceBeforeTheNextRequest() {
+        var acceptedWhenAsked: [Int] = []
+        let (harness, script) = editor("select * ", [completionItem("FROM", .keyword, continues: true, trailingSpace: true)],
+                                       autoOpen: { _ in .whenTyping })
+        script.onRequest = { [unowned harness] in acceptedWhenAsked.append(harness.acceptedCompletions.count) }
+        harness.typeAtCaret("fr")
+        harness.press(insertNewline())
+        #expect(harness.acceptedCompletions.map(\.label) == ["FROM"])
+        #expect(acceptedWhenAsked == [0, 1])
+    }
+
+    @Test func whatIsNotInsertedIsNotReportedAsAccepted() {
+        let (harness, _) = editor("select * from ", [completionItem("orders"), completionItem("orders_old")])
+        harness.typeAtCaret("ord")
+        harness.press(#selector(NSResponder.cancelOperation(_:)))
+        harness.typeAtCaret(" orders")
+        harness.press(insertNewline()) // typed in full: the key breaks the line
+        #expect(harness.acceptedCompletions.isEmpty)
+    }
+
     @Test func movingOverAnExistingSpaceIsNotAnEdit() {
         let (harness, _) = editor("select * from x", [completionItem("from", .keyword, trailingSpace: true), completionItem("fromage")], autoOpen: { _ in .whenTyping })
         harness.placeCaret(13)
@@ -680,16 +700,6 @@ extension CompletionPopupTests {
         #expect(harness.textView.string.contains(" shop."))
         #expect(script.requests.count == 1, "and nothing opens after it")
         #expect(harness.panel == nil)
-    }
-
-    @Test func suggestingWhileTypingIsOnUntilTurnedOff() throws {
-        let defaults = try #require(UserDefaults(suiteName: "completion-tests"))
-        defer { defaults.removePersistentDomain(forName: "completion-tests") }
-        #expect(SQLCompletionController.suggestsWhileTyping(in: defaults))
-        defaults.set(false, forKey: "completionWhileTyping")
-        #expect(!SQLCompletionController.suggestsWhileTyping(in: defaults))
-        defaults.set(true, forKey: "completionWhileTyping")
-        #expect(SQLCompletionController.suggestsWhileTyping(in: defaults))
     }
 
     // MARK: Adversarial
@@ -925,6 +935,7 @@ private final class CompletionHostStub: SQLCompletionHost {
     var completionTextView: SQLTextView? { textView }
     var completionProvider: CompletionProvider? { script.provider }
     var acceptsCompletion: Bool { true }
+    func completionAccepted(_ item: CompletionItem) {}
     var hasPendingEdits: Bool { false }
     func completionStatementRange(at cursor: Int) -> Range<Int>? { nil }
 }

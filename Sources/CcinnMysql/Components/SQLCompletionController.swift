@@ -13,6 +13,8 @@ protocol SQLCompletionHost: AnyObject {
     var completionTextView: SQLTextView? { get }
     var completionProvider: CompletionProvider? { get }
     var acceptsCompletion: Bool { get }
+    /// `item` was inserted.
+    func completionAccepted(_ item: CompletionItem)
     /// Edits the editor has not reported yet: the text is ahead of everything the completion knows.
     var hasPendingEdits: Bool { get }
     /// The statement at `cursor`: from its start to the start of the next one. Statement starts are token boundaries,
@@ -34,7 +36,7 @@ protocol SQLTextInputObserver: AnyObject {
 @MainActor
 final class SQLCompletionController: SQLTextInputObserver {
     /// Whether lists open on their own; off, only ⌃Space opens one.
-    var suggestsWhileTyping: @MainActor () -> Bool = { SQLCompletionController.suggestsWhileTyping(in: .standard) }
+    var suggestsWhileTyping: @MainActor () -> Bool = { CompletionPreferences.current.suggestsWhileTyping }
     /// What the last edit inserted, as far as it was typed.
     var lastInserted = ""
 
@@ -86,11 +88,6 @@ final class SQLCompletionController: SQLTextInputObserver {
 
     /// The items the popup lists; `nil` while it is hidden.
     var visibleItems: [CompletionItem]? { isListOpen ? list.items : nil }
-
-    /// As set (Settings ▸ General ▸ SQL completion); on until turned off.
-    static func suggestsWhileTyping(in defaults: UserDefaults) -> Bool {
-        defaults.object(forKey: "completionWhileTyping") as? Bool ?? true
-    }
 
     // MARK: State
 
@@ -549,6 +546,8 @@ final class SQLCompletionController: SQLTextInputObserver {
         let changed = textView.insertCompletion(edit)
         isAccepting = false
         lastInserted = ""
+        // Before the next request: what it needs is being loaded then.
+        if changed { host.completionAccepted(item) }
         guard changed, item.continues else {
             hide()
             return changed

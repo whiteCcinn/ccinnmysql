@@ -15,6 +15,7 @@ struct SQLWorkbenchView: View {
                               completionProvider: { [model] request, deliver in
                                   model.completions(for: request, deliver: deliver)
                               },
+                              onCompletionAccepted: { [model] item in model.completionAccepted(item) },
                               onEdit: { [model] edits in model.editorDidEdit(edits) },
                               focusOnAppear: true, controller: model.editorController, lexingMode: model.effectiveLexingMode)
                     DiagnosticsBar(model: model)
