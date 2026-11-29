@@ -124,7 +124,7 @@ extension CompletionPopupTests {
     @Test(arguments: ["o", "orders", ".", " ", "select o"])
     func aPasteNeverOpensTheList(_ pasted: String) {
         let (harness, script) = editor("select * from x", Self.tables, autoOpen: { _ in .immediately })
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("completion-tests"))
+        let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString(pasted, forType: .string)
@@ -137,7 +137,7 @@ extension CompletionPopupTests {
     @Test func aPasteClosesTheOpenList() {
         let (harness, _) = editor("select ")
         harness.typeAtCaret("o")
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("completion-tests"))
+        let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("r", forType: .string)
