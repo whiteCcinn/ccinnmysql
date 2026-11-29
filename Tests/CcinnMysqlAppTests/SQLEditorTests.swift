@@ -4,101 +4,6 @@ import SwiftUI
 import Testing
 @testable import CcinnMysql
 
-/// How often the editor asked its completion provider.
-@MainActor
-private final class CallCounter {
-    var count = 0
-    /// The text of every request.
-    var texts: [String] = []
-}
-
-/// An editor wired like `SQLWorkbenchView` wires it, with the binding and the model's diagnostics held
-/// here, so tests can play the model's part (including lagging behind the text view).
-@MainActor
-private final class EditorHarness {
-    var text: String
-    var selection = NSRange(location: 0, length: 0)
-    var diagnostics: [SQLDiagnostic] = []
-    var reportedEdits: [SQLTextEdit] = []
-    var completionProvider: CompletionProvider?
-    let completionRequests: CallCounter
-    let textView: SQLTextView
-    let coordinator: SQLEditor.Coordinator
-    private let window: NSWindow
-
-    /// `providerDelay` plays a provider that waits for the server before it answers.
-    init(_ text: String, diagnostics: [SQLDiagnostic] = [], completionSchema: SchemaSnapshot? = nil, providerDelay: Duration = .zero) {
-        self.text = text
-        self.diagnostics = diagnostics
-        let requests = CallCounter()
-        completionRequests = requests
-        if let completionSchema {
-            completionProvider = { request, deliver in
-                requests.count += 1
-                requests.texts.append(request.text)
-                return Task {
-                    if providerDelay > .zero { try? await Task.sleep(for: providerDelay) }
-                    deliver(CompletionEngine.complete(request, schema: completionSchema))
-                }
-            }
-        }
-        textView = SQLTextView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
-        coordinator = SQLEditor.Coordinator(SQLEditor(text: .constant(text), selection: .constant(selection)))
-        coordinator.parent = editor
-        textView.coordinator = coordinator
-        textView.delegate = coordinator
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.string = text
-        textView.textStorage?.delegate = coordinator
-        coordinator.textView = textView
-        coordinator.diagnostics = diagnostics
-        window.contentView = textView
-        window.makeFirstResponder(textView)
-    }
-
-    var editor: SQLEditor {
-        SQLEditor(text: Binding(get: { self.text }, set: { self.text = $0 }),
-                  selection: Binding(get: { self.selection }, set: { self.selection = $0 }),
-                  diagnostics: diagnostics,
-                  completionProvider: completionProvider,
-                  onEdit: { self.reportedEdits += $0 })
-    }
-
-    /// What SwiftUI does on every re-render of the workbench.
-    func render() { coordinator.update(from: editor) }
-
-    func type(_ string: String, at location: Int) {
-        textView.setSelectedRange(NSRange(location: location, length: 0))
-        selection = textView.selectedRange()
-        textView.insertText(string, replacementRange: textView.selectedRange())
-    }
-
-    /// Types `string` at the end, one key at a time.
-    func typeAtEnd(_ string: String) {
-        for character in string { type(String(character), at: (textView.string as NSString).length) }
-    }
-
-    /// Waits until the popup lists exactly `labels`.
-    func waitForCompletions(_ labels: [String], within timeout: Duration = .seconds(2)) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while coordinator.visibleCompletions?.map(\.label) != labels, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
-
-    /// Labels of the completion popup once it shows something, `nil` if it stays hidden.
-    func shownCompletions(within timeout: Duration = .seconds(2)) async throws -> [String]? {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if let items = coordinator.visibleCompletions { return items.map(\.label) }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return nil
-    }
-}
-
 @Suite("SQL editor", .serialized)
 @MainActor
 struct SQLEditorTests {
@@ -426,6 +331,12 @@ struct CompletionPopupTests {
 
     private func item(_ label: String) -> CompletionItem { CompletionItem(kind: .keyword, label: label, insertText: label, detail: nil) }
 
+    private func list(of items: [CompletionItem], prefix: String) -> CompletionList {
+        var list = CompletionList()
+        list.update(items: items, prefix: prefix, selecting: .first)
+        return list
+    }
+
     private func runLoop(for seconds: TimeInterval = 0.3) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     private func pixels(of panel: NSPanel) throws -> Data {
@@ -438,9 +349,8 @@ struct CompletionPopupTests {
 
     /// What a panel shows for `items`, drawn by a panel that never showed anything else.
     private func freshRendering(of items: [CompletionItem], frame: NSRect) throws -> Data {
-        let model = CompletionListModel()
-        model.update(items: items, prefix: "")
-        let panel = CompletionPanel(model: model)
+        let panel = CompletionPanel()
+        panel.show(list(of: items, prefix: ""))
         panel.setFrame(frame, display: true)
         panel.orderFront(nil)
         defer { panel.orderOut(nil) }
@@ -453,14 +363,13 @@ struct CompletionPopupTests {
         _ = NSApplication.shared
         let first = ["SELECT", "SET"].map(item)
         let second = ["FROM", "from_unixtime"].map(item)
-        let model = CompletionListModel()
-        let panel = CompletionPanel(model: model)
-        model.update(items: first, prefix: "se")
-        let frame = NSRect(origin: NSPoint(x: 240, y: 320), size: model.preferredSize)
+        let panel = CompletionPanel()
+        panel.show(list(of: first, prefix: "se"))
+        let frame = NSRect(origin: NSPoint(x: 240, y: 320), size: panel.fittingContentSize)
         panel.setFrame(frame, display: true)
         panel.orderFront(nil)
         runLoop()
-        model.update(items: second, prefix: "from")
+        panel.show(list(of: second, prefix: "from"))
         runLoop()
         let shown = try pixels(of: panel)
         panel.orderOut(nil)
@@ -616,7 +525,7 @@ struct CompletionPopupTests {
         harness.render()
         harness.typeAtEnd("crm")
         #expect(try await harness.shownCompletions() == ["crm_pipeline", "mv_report_crm_hour"])
-        try await harness.waitForCompletions(["crm_contact", "crm_pipeline", "dw_sales_crm_funnel_daily", "mv_report_crm_hour"])
+        try await harness.waitForCompletions(["crm_contact", "crm_pipeline", "mv_report_crm_hour", "dw_sales_crm_funnel_daily"])
         harness.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(harness.textView.string == "select * from crm_contact")
     }
@@ -628,7 +537,7 @@ struct CompletionPopupTests {
         harness.typeAtEnd("crm")
         #expect(try await harness.shownCompletions() == ["crm_pipeline", "mv_report_crm_hour"])
         harness.textView.doCommand(by: #selector(NSResponder.moveDown(_:)))
-        try await harness.waitForCompletions(["crm_contact", "crm_pipeline", "dw_sales_crm_funnel_daily", "mv_report_crm_hour"])
+        try await harness.waitForCompletions(["crm_contact", "crm_pipeline", "mv_report_crm_hour", "dw_sales_crm_funnel_daily"])
         harness.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(harness.textView.string == "select * from mv_report_crm_hour")
     }
