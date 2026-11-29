@@ -171,9 +171,11 @@ extension CandidateCollector {
         let accepts = acceptsAlias && takesCondition
         let taken = takenNames
         let atCursor = sourceAtCursor
-        let sources = (context.block?.sources ?? []).filter { $0 != atCursor && $0.range.upperBound <= context.cursor }
-        let usesAliases = context.options.addsTableAliases || sources.contains { $0.alias != nil }
-        let present = Set(sources.compactMap { scope.baseTable(of: $0, in: context.position.block) })
+        let before = (context.block?.sources ?? []).filter { $0 != atCursor && $0.range.upperBound <= context.cursor }
+        let sides = JoinSides.ofNextJoin(in: context)
+        let sources = before.filter { sides?.contains($0, before: context.cursor) ?? true }
+        let usesAliases = context.options.addsTableAliases || before.contains { $0.alias != nil }
+        let present = Set(before.compactMap { scope.baseTable(of: $0, in: context.position.block) })
         // The nearest source first: joins usually continue from it.
         for source in sources.reversed().prefix(JoinConditions.maxSources) {
             guard let resolved = resolveForJoin(source), let qualifier = resolved.qualifier else { continue }

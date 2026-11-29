@@ -143,22 +143,24 @@ struct CompletionScope {
         return first
     }
 
-    /// The block's own sources and those of the enclosing blocks it may refer to, innermost first. `limit` leaves out the
-    /// block's own sources that end after it (`ON` sees the tables before it).
-    mutating func visibleSources(of index: Int, before limit: Int? = nil) -> [ScopeSource] {
+    /// The block's own sources and those of the enclosing blocks it may refer to, innermost first. `isVisible` leaves out
+    /// own ones (a join's condition sees the tables it joins).
+    mutating func visibleSources(of index: Int, where isVisible: (SQLOutline.Source) -> Bool = { _ in true }) -> [ScopeSource] {
         var result: [ScopeSource] = []
         for visible in visibleBlocks(of: index) {
-            let limit = visible.level == 0 ? limit : visible.limit
-            result += sources(of: visible.block, level: visible.level, before: limit)
+            let limit = visible.limit
+            result += sources(of: visible.block, level: visible.level) { (source: SQLOutline.Source) -> Bool in
+                visible.level == 0 ? isVisible(source) : limit.map { source.range.upperBound <= $0 } ?? true
+            }
         }
         return result
     }
 
     /// The same without resolving their columns: what a qualifier may name.
-    func visibleOutlineSources(of index: Int, before limit: Int? = nil) -> [(block: Int, level: Int, source: SQLOutline.Source)] {
+    func visibleOutlineSources(of index: Int) -> [(block: Int, level: Int, source: SQLOutline.Source)] {
         var result: [(block: Int, level: Int, source: SQLOutline.Source)] = []
         for visible in visibleBlocks(of: index) {
-            let limit = visible.level == 0 ? limit : visible.limit
+            let limit = visible.limit
             for source in block(visible.block)?.sources ?? [] where limit.map({ source.range.upperBound <= $0 }) ?? true {
                 result.append((visible.block, visible.level, source))
             }
@@ -216,10 +218,10 @@ struct CompletionScope {
 
     // MARK: Columns
 
-    mutating func sources(of index: Int, level: Int = 0, before limit: Int? = nil) -> [ScopeSource] {
+    mutating func sources(of index: Int, level: Int = 0, where isIncluded: (SQLOutline.Source) -> Bool = { _ in true }) -> [ScopeSource] {
         guard let block = block(index) else { return [] }
         var result: [ScopeSource] = []
-        for source in block.sources where limit.map({ source.range.upperBound <= $0 }) ?? true {
+        for source in block.sources where isIncluded(source) {
             result.append(resolve(source, in: index, level: level))
         }
         return result

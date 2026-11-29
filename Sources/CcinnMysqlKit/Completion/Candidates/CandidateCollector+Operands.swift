@@ -11,14 +11,18 @@ extension CandidateCollector {
             addResultNames()
             return
         }
-        let limit = operand.clause == .on ? context.cursor : nil
-        let names = ScopeNames(scope.visibleSources(of: context.position.block, before: limit), in: context)
-        if isJoinCondition { addJoinConditions(names) }
+        let cursor = context.cursor
+        let sides = operand.clause == .on ? JoinSides.ofCondition(in: context) : nil
+        let names = ScopeNames(scope.visibleSources(of: context.position.block) { (source: SQLOutline.Source) -> Bool in
+            guard operand.clause == .on else { return true }
+            return sides?.contains(source, before: cursor) ?? (source.range.upperBound <= cursor)
+        }, in: context)
+        if isJoinCondition { addJoinConditions(names, sides) }
         let comparison = operand.comparedWith.flatMap { names.resolve($0) }
             .map { ColumnComparison(source: $0.source, column: $0.column, schema: schema) }
         if let comparison, operand.isEquality { addValues(of: comparison) }
         addOutputs(operand, names)
-        addColumns(operand, names, comparison)
+        addColumns(operand, names, comparison, sides)
         addDefinedColumns()
         let hasColumns = hasColumnsOrSnippets
         if operand.clause != .values || context.isWidened { addQualifiers(names.sources) }
@@ -38,8 +42,8 @@ extension CandidateCollector {
 
     // MARK: Columns
 
-    private mutating func addColumns(_ operand: CompletionPosition.Operand, _ names: ScopeNames, _ comparison: ColumnComparison?) {
-        let joined = operand.clause == .on ? names.sources.lastIndex { $0.level == 0 } : nil
+    private mutating func addColumns(_ operand: CompletionPosition.Operand, _ names: ScopeNames, _ comparison: ColumnComparison?,
+                                     _ sides: JoinSides?) {
         let grouped = operand.clause == .groupBy ? groupedColumns(names) : []
         let listed = Set(operand.listed.compactMap { names.resolve($0).map { Place(source: $0.source, key: $0.column.key) } })
         let dropsListed = operand.clause == .groupBy || operand.clause == .orderBy
@@ -49,7 +53,7 @@ extension CandidateCollector {
                 let place = Place(source: index, key: column.key)
                 let isListed = listed.contains(place)
                 if grouped.contains(place) || (isListed && dropsListed) || names.isHidden(column.key, ofSource: index) { continue }
-                var relevance = comparison?.relevance(of: column, ofSource: index) ?? baseRelevance(of: source, isJoined: index == joined)
+                var relevance = comparison?.relevance(of: column, ofSource: index) ?? baseRelevance(of: source, isJoined: sides?.isRight(source.outline) ?? false)
                 if operand.clause == .values { relevance = CompletionRelevance.unlikely }
                 if isListed || isSelf(column, index, comparison, operand) { relevance -= 50 }
                 add(CompletionItem(column: column.name, info: column.info, source: names.display(ofSource: index),
@@ -277,21 +281,27 @@ extension CandidateCollector {
 
     // MARK: Join conditions
 
-    /// `JOIN customers c ON |`: how it joins the sources before it, nearest first among the equally certain.
-    private mutating func addJoinConditions(_ names: ScopeNames) {
+    /// `JOIN customers c ON |`: how its sides join, the nearest sources first among the equally certain.
+    private mutating func addJoinConditions(_ names: ScopeNames, _ sides: JoinSides?) {
+        guard let sides else { return }
         let own = names.sources.indices.filter { names.sources[$0].level == 0 }
-        guard let joined = own.last, let qualifier = names.qualifier(ofSource: joined) else { return }
+        let right = own.filter { sides.isRight(names.sources[$0].outline) }
+        let left = own.filter { !sides.isRight(names.sources[$0].outline) }
         let finder = JoinConditions(schema: schema)
-        for index in own.dropLast().reversed().prefix(JoinConditions.maxSources) {
-            guard let other = names.qualifier(ofSource: index) else { continue }
-            for condition in finder.conditions(joining: names.sources[joined], to: names.sources[index]) {
-                let pairs = condition.pairs.map { (pair: JoinCondition.Pair) -> String in
-                    "\(qualifier).\(context.written(pair.joined)) = \(other).\(context.written(pair.source))"
+        // Both sides may be many; what is looked at is bounded.
+        for joined in right.reversed().prefix(JoinConditions.maxSources) {
+            guard let qualifier = names.qualifier(ofSource: joined) else { continue }
+            for index in left.reversed().prefix(JoinConditions.maxSources) where own.count <= JoinConditions.maxSources || joined == right.last {
+                guard let other = names.qualifier(ofSource: index) else { continue }
+                for condition in finder.conditions(joining: names.sources[joined], to: names.sources[index]) {
+                    let pairs = condition.pairs.map { (pair: JoinCondition.Pair) -> String in
+                        "\(qualifier).\(context.written(pair.joined)) = \(other).\(context.written(pair.source))"
+                    }
+                    let text = pairs.joined(separator: " \(letterCase.keyword("AND")) ")
+                    add(CompletionItem(kind: .snippet, label: text, insertText: text,
+                                       detail: condition.confidence >= 100 ? "foreign key" : "relationship",
+                                       relevance: CompletionRelevance.wholeClause + condition.confidence))
                 }
-                let text = pairs.joined(separator: " \(letterCase.keyword("AND")) ")
-                add(CompletionItem(kind: .snippet, label: text, insertText: text,
-                                   detail: condition.confidence >= 100 ? "foreign key" : "relationship",
-                                   relevance: CompletionRelevance.wholeClause + condition.confidence))
             }
         }
     }

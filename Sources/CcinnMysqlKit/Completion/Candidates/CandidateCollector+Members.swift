@@ -87,10 +87,15 @@ extension CandidateCollector {
 
     /// The columns the joined table shares with those before it.
     private mutating func addUsingColumns(except listed: Set<String>) {
-        let sources = scope.sources(of: context.position.block, before: context.cursor)
+        let cursor = context.cursor
+        let sides = JoinSides.ofCondition(in: context)
+        let sources = scope.sources(of: context.position.block) { (source: SQLOutline.Source) -> Bool in
+            sides?.contains(source, before: cursor) ?? (source.range.upperBound <= cursor)
+        }
         guard let joined = sources.last else { return }
         var seen = Set<ObjectIdentifier>()
-        let earlier = sources.dropLast().map(\.columns).filter { seen.insert(ObjectIdentifier($0)).inserted }
+        let left = sources.dropLast().filter { !(sides?.isRight($0.outline) ?? false) }
+        let earlier = left.map(\.columns).filter { seen.insert(ObjectIdentifier($0)).inserted }
         for column in joined.columns.list where !listed.contains(column.key) {
             guard earlier.contains(where: { $0.column(withKey: column.key) != nil }) else { continue }
             addPlain(column, of: joined.qualifier)
