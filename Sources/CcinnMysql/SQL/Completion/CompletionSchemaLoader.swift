@@ -46,23 +46,26 @@ struct CompletionObjectList: Sendable {
     let index: SchemaIndex
     /// Tables and views.
     let relationCount: Int
-    /// By lower-cased name, where several tables' names differ only by letter case.
+    /// Everything columns can be read of, by lower-cased name; several where names differ only by letter case.
     private let spellings: [String: [String]]
 
     init(database: String, objects: [DatabaseObject]) {
         index = SchemaIndex(database: database, objects: objects.map { (object: DatabaseObject) -> SchemaSnapshot.ObjectEntry in
             SchemaSnapshot.ObjectEntry(name: object.name, kind: object.kind, comment: object.comment)
         })
-        let relations = objects.filter { $0.kind == .table || $0.kind == .view }.map(\.name)
-        relationCount = relations.count
-        spellings = Dictionary(grouping: relations) { $0.lowercased() }.filter { $0.value.count > 1 }
+        relationCount = objects.reduce(0) { (count: Int, object: DatabaseObject) -> Int in
+            object.kind == .table || object.kind == .view ? count + 1 : count
+        }
+        spellings = Dictionary(grouping: objects.filter(\.kind.isRelation).map(\.name)) { $0.lowercased() }
     }
 
     var database: String { index.database }
 
     /// The tables `name` (any letter case) may mean, as the server spells them; `name` itself when none is listed.
     func tableNames(matching name: String) -> [String] {
-        if let several = spellings[name.lowercased()] { return several }
-        return [index.object(named: name)?.name ?? name]
+        spellings[name.lowercased()] ?? [name]
     }
+
+    /// The table or view of that name, in any letter case. A routine of the same name is not one.
+    func relation(named name: String) -> String? { spellings[name.lowercased()]?.first }
 }

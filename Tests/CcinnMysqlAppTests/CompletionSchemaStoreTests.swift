@@ -273,6 +273,7 @@ struct CompletionSchemaRequestTests {
         #expect(await harness.eventually { await server.heldQueries.count >= 2 })
         harness.store.stop()
         harness.store.stop()
+        await server.stopHolding() // a query already on its way arrives after the release
         await server.release()
         for task in [running, joined, behindAList] { await task.value }
         #expect(await server.cancelledQueries >= 2, "the server does not go on working for nobody")
@@ -370,6 +371,32 @@ struct CompletionSchemaChangeTests {
         #expect(harness.columns("shop", "customers") == nil)
         #expect(harness.columns("shop", "orders") == ["id"])
         #expect(harness.store.version == version + 1)
+    }
+
+    // A procedure, trigger or event may be called as the dropped table was.
+    @Test func anotherKindOfObjectIsNotTheTable() async {
+        for kind in [ObjectKind.procedure, .function, .trigger, .event] {
+            let harness = harness()
+            await harness.store.load(columns: [key("orders"), key("customers")], databases: []).value
+            harness.list(["orders"], in: "shop")
+            harness.add(kind, "customers", in: "shop")
+            harness.publish("shop")
+            #expect(harness.columns("shop", "customers") == nil, "\(kind)")
+            #expect(harness.columns("shop", "orders") != nil)
+            #expect(!harness.store.isListed(key("customers")) && harness.store.isListed(key("orders")))
+        }
+    }
+
+    // `Orders` is the table; the procedure `ORDERS` must not lend it its spelling.
+    @Test func aTableIsAskedForByItsOwnSpelling() async {
+        await server.set("Invoices", [column("id")], in: "shop")
+        let harness = CompletionSchemaHarness(server, namesAreCaseSensitive: true)
+        harness.store.setDatabases(["shop"])
+        harness.add(.procedure, "INVOICES", in: "shop")
+        harness.add(.table, "Invoices", in: "shop")
+        harness.publish("shop")
+        await harness.store.load(columns: [key("invoices")], databases: []).value
+        #expect(harness.columns("shop", "invoices") == ["id"])
     }
 
     @Test func aListOfADatabaseNoLongerListedIsNotKept() async {

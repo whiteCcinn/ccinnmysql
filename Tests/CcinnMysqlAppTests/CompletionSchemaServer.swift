@@ -218,6 +218,10 @@ final class CompletionSchemaHarness {
         names.map { DatabaseObject(schema: database, name: $0, kind: .table) }
     }
 
+    func add(_ kind: ObjectKind, _ name: String, in database: String) {
+        objectLists[database, default: []].append(DatabaseObject(schema: database, name: name, kind: kind))
+    }
+
     func list(_ names: [String], in database: String) {
         objectLists[database] = Self.tables(names, in: database)
     }

@@ -210,7 +210,7 @@ final class CompletionSchemaStore {
     /// Tables that are gone: dropped elsewhere, or with their database.
     private func forgetColumnsNotListed(in objects: CompletionObjectList) {
         let cacheName = databases.cacheName(of: objects.database)
-        let gone = columns.columns.keys.filter { $0.database == cacheName && objects.index.object(named: $0.table) == nil }
+        let gone = columns.columns.keys.filter { $0.database == cacheName && objects.relation(named: $0.table) == nil }
         if !gone.isEmpty { columns.invalidate(gone) }
     }
 
@@ -257,7 +257,7 @@ final class CompletionSchemaStore {
     /// Whether a loaded object list has that table or view.
     func isListed(_ key: TableKey) -> Bool {
         databases.matching(key.database).contains { (database: String) -> Bool in
-            lists[database]?.objects.index.object(named: key.table) != nil
+            lists[database]?.objects.relation(named: key.table) != nil
         }
     }
 
@@ -312,8 +312,8 @@ final class CompletionSchemaStore {
     /// Prepares loaded columns in their database's index, then publishes them. A list that loads meanwhile brings an index
     /// that has not seen them.
     private func prepareAndPublish(_ answer: [String: [ColumnInfo]], _ asked: DatabaseTables, startedAt epoch: UInt64) async {
-        let listed = lists[asked.database]?.objects.index
-        let found = SchemaColumnCache.byKey(answer, database: asked.database) { listed?.object(named: $0)?.name }
+        let listed = lists[asked.database]?.objects
+        let found = SchemaColumnCache.byKey(answer, database: asked.database) { listed?.relation(named: $0) }
         var prepared: SchemaIndex?
         for _ in 0..<Self.maxPreparations where !isStopped {
             guard let index = lists[asked.database]?.objects.index, index !== prepared else { break }
