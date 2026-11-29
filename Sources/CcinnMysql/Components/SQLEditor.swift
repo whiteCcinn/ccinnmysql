@@ -150,7 +150,7 @@ struct SQLEditor: NSViewRepresentable {
         }
         private var pendingEdits: [SQLTextEdit] = []
         /// What the text storage holds, lexed.
-        private let editorText: SQLEditorText
+        let editorText: SQLEditorText
         private let highlighter: SQLHighlighter
         /// The string last seen to be what the text storage holds, while it still is.
         private var shownText: NSString?

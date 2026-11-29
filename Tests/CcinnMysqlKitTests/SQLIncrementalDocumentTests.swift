@@ -35,6 +35,9 @@ struct SQLIncrementalDocumentTests {
                             (22, 0, " "), (22, 0, "x"), (9, 1, ""), (9, 0, "\n"), (8, 1, ""), (8, 0, ";")])
         Self.check("DELIMITE ;; a; b;; c", [(8, 0, "R"), (8, 1, ""), (0, 0, " "), (0, 0, "a\n"), (0, 2, "")])
         Self.check("-- note\n  DELIMITER $$\n a; b$$ c", [(0, 2, ""), (0, 0, "--"), (8, 0, "/* x */"), (8, 7, ""), (8, 0, "y ")])
+        // The delimiter is a letter of DELIMITER, so the place where a statement ends lies before what makes the word one.
+        Self.check("DELIMITER D\nDELIMITERx b", [(21, 1, " "), (21, 1, "x"), (20, 1, "x"), (20, 1, "R")])
+        Self.check("DELIMITER E\nDELIMITERx b", [(21, 1, " "), (21, 1, "x"), (20, 1, "x"), (20, 1, "R")])
         Self.check("delimiter ;\n;;delimiter x\nx a x b", [(12, 1, ""), (12, 2, "\n"), (0, 1, "")])
     }
 
@@ -57,6 +60,16 @@ struct SQLIncrementalDocumentTests {
         }
         #expect(document.tokens == before)
         #expect(document.length == 8)
+    }
+
+    /// What is known ends with a name that the text behind it, not read yet, can make part of a literal.
+    @Test func anEditBehindWhatIsRead() {
+        var document = SQLIncrementalDocument(units: Array("x'41zz' y".utf16), reading: 0)
+        #expect(document.readLength == 1)
+        document.replace(4..<6, with: Array("42".utf16), reading: 0)
+        #expect(Self.problems(with: document, "made a literal").isEmpty)
+        document.replace(5..<6, with: Array("g".utf16), reading: 0)
+        #expect(Self.problems(with: document, "made a string").isEmpty)
     }
 
     @Test func anEmptyDocument() {

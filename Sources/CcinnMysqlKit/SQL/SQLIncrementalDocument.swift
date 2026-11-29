@@ -218,10 +218,10 @@ public struct SQLIncrementalDocument: Sendable {
     /// Brings the statements up to date, as `readTokens` does.
     private mutating func readStatements(around edited: Range<Int>, replacedBy count: Int) {
         let delta = count - edited.count
-        let editedEnd = edited.lowerBound + count
         // The last mark nothing from the edit on has influenced.
         let first = max(0, Self.partition(marks, from: 0) { $0.position + Self.statementLookahead > edited.lowerBound } - 1)
         let origin = marks[first]
+        // The first old mark behind the edit, where the new reading can meet the old one.
         var next = Self.partition(marks, from: first + 1) { $0.position >= edited.upperBound }
 
         let state = SQLStatementScanner.State(index: origin.position, start: origin.start, hasText: !origin.isBetweenStatements,
@@ -252,7 +252,7 @@ public struct SQLIncrementalDocument: Sendable {
             }
             let mark = StatementMark(position: scanner.state.index, start: scanner.state.start, delimiter: identifier(of: scanner.state.delimiter))
             while next < marks.count, marks[next].position + delta < mark.position { next += 1 }
-            if next < marks.count, mark.position >= editedEnd, marks[next].position + delta == mark.position,
+            if next < marks.count, marks[next].position + delta == mark.position,
                marks[next].delimiter == mark.delimiter, marks[next].isBetweenStatements == mark.isBetweenStatements {
                 met = mark
                 break reading
