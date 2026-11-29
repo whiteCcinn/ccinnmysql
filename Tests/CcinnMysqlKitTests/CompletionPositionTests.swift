@@ -360,6 +360,17 @@ struct CompletionPositionTests {
         INSERT INTO t SELECT | FROM a => operand(select) item @1
         SELECT * FROM a SELECT | FROM b => operand(select) item @1
         SELECT SUM(a FROM t WHERE | => operand(where) item
+        SELECT a FROM (SELECT city AS a FROM orders UNION SELECT name FROM customers) u WHERE | => operand(where) item
+        SELECT a FROM (SELECT city AS a FROM orders UNION SELECT name FROM customers ORDER BY 1) u WHERE | => operand(where) item
+        SELECT a FROM t WHERE b IN (SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3) AND | => operand(where) item
+        SELECT a FROM ((SELECT 1) UNION SELECT 2) u WHERE | => operand(where) item
+        SELECT a FROM ((SELECT 1) UNION (SELECT 2)) u WHERE | => operand(where) item
+        SELECT a FROM (SELECT 1 UNION VALUES ROW(1)) u WHERE | => operand(where) item
+        SELECT a FROM (SELECT 1 UNION TABLE t) u WHERE | => operand(where) item
+        WITH RECURSIVE r AS (SELECT id FROM customers UNION ALL SELECT id FROM orders) SELECT * FROM r WHERE | => operand(where) item
+        WITH r AS (SELECT 1 UNION SELECT 2), s AS (SELECT | FROM t) SELECT 1 => operand(select) item @3
+        INSERT INTO t SELECT 1 UNION SELECT 2 ON DUPLICATE KEY UPDATE | => column.set
+        CREATE VIEW v AS SELECT 1 UNION SELECT 2 WITH | => keywords
         """)
     }
 

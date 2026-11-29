@@ -273,6 +273,9 @@ struct SQLSyntaxRobustnessTests {
                 report(whole.contains(output.range.lowerBound) && whole.contains(output.range.upperBound), "range of an output")
             }
         }
+        if outline.blocks.count < 60 {
+            for (inner, outer) in strayNestings(in: outline) { report(false, "block \(inner) inside block \(outer), which does not enclose it") }
+        }
         for cursor in cursors {
             let position = CompletionPosition.locate(tokens: tokens, lexer: lexer, cursor: cursor, outline: outline)
             report(outline.blocks.indices.contains(position.block), "block of the position at \(cursor)")
@@ -280,6 +283,21 @@ struct SQLSyntaxRobustnessTests {
             report(position.slot != .nothing || position.keywords.isEmpty, "keywords where nothing goes at \(cursor)")
         }
         return problems
+    }
+
+    /// Blocks that start inside another one that is none of their ancestors: its range has not been closed.
+    private static func strayNestings(in outline: SQLOutline) -> [(inner: Int, outer: Int)] {
+        var strays: [(inner: Int, outer: Int)] = []
+        for (inner, block) in outline.blocks.enumerated() {
+            var ancestors: Set<Int> = [0]
+            var ancestor = block.parent
+            while let current = ancestor, ancestors.insert(current).inserted { ancestor = outline.blocks[current].parent }
+            for outer in 0..<inner where !ancestors.contains(outer) {
+                let range = outline.blocks[outer].range
+                if range.lowerBound < block.range.lowerBound, block.range.lowerBound < range.upperBound { strays.append((inner, outer)) }
+            }
+        }
+        return strays
     }
 
     private static func someCursors(in text: String, _ generator: inout SeededGenerator) -> [Int] {

@@ -81,6 +81,8 @@ extension SyntaxReader {
             last = openBlock(.select, nesting: .setOperationBranch(first: first), parent: blocks[first].parent)
             readQueryTerm(last, resultOf: first)
         }
+        // The caller closes the first branch, nobody else the last one.
+        if last != first { closeBlock(last) }
         // After parenthesised queries only the clauses of the whole are left.
         readClauses(first, resultOf: first)
     }
