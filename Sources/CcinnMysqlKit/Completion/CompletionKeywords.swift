@@ -294,6 +294,7 @@ enum CompletionKeywords {
     static let beginTargets = KeywordPhrases("WORK, NOT ATOMIC")
     static let commitOptions = KeywordPhrases("WORK, AND CHAIN, AND NO CHAIN, RELEASE, NO RELEASE")
     static let rollbackOptions = KeywordPhrases("TO SAVEPOINT, TO, WORK, AND CHAIN, AND NO CHAIN, RELEASE, NO RELEASE")
+    static let releaseTargets = KeywordPhrases("SAVEPOINT")
     static let flushTargets = KeywordPhrases("""
     TABLES, PRIVILEGES, LOGS, STATUS, TABLES WITH READ LOCK, TABLE, HOSTS, BINARY LOGS, ENGINE LOGS, ERROR LOGS, GENERAL LOGS, \
     SLOW LOGS, RELAY LOGS, USER_RESOURCES, OPTIMIZER_COSTS, LOCAL, NO_WRITE_TO_BINLOG
@@ -352,6 +353,7 @@ enum CompletionKeywords {
     static let indexOptions: [String] = list("""
     USING BTREE, USING HASH, COMMENT, VISIBLE, INVISIBLE, KEY_BLOCK_SIZE, WITH PARSER, ALGORITHM, LOCK
     """)
+    static let characterSetOption = KeywordPhrases("CHARACTER SET, CHARSET")
     static let databaseOptions = KeywordPhrases("""
     CHARACTER SET, COLLATE, DEFAULT CHARACTER SET, DEFAULT COLLATE, CHARSET, DEFAULT CHARSET, ENCRYPTION, READ ONLY, COMMENT
     """)

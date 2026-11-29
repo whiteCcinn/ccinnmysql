@@ -442,8 +442,7 @@ struct SQLOutlineTests {
         """)
     }
 
-    /// Whatever single token is still to be written, the tables written before and after it are there.
-    @Test(arguments: [
+    private static let gappedQueries: [String] = [
         "SELECT o.id, c.name AS n, COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.id LEFT JOIN items i ON i.order_id = o.id "
             + "AND i.kind = 1 WHERE o.status = 'x' AND c.city IN (1, 2) GROUP BY o.id, c.name HAVING COUNT(*) > 1 ORDER BY n DESC LIMIT 5",
         "SELECT a FROM t WHERE id IN (SELECT id FROM u WHERE x = 1 AND y IN (SELECT z FROM v)) AND b = (SELECT MAX(q) FROM w) ORDER BY a",
@@ -453,7 +452,10 @@ struct SQLOutlineTests {
         "UPDATE orders o JOIN customers c ON c.id = o.cid SET o.a = c.b, o.d = 1 WHERE o.x IN (SELECT y FROM z)",
         "INSERT INTO t (a, b) SELECT c, d FROM u JOIN v ON u.x = v.y WHERE u.z = 1",
         "SELECT IF(a = 1, (SELECT b FROM t2), c) FROM t1 JOIN t3 ON k WHERE EXISTS (SELECT 1 FROM t4 WHERE t4.a = t1.a)",
-    ])
+    ]
+
+    /// Whatever single token is still to be written, the tables written before and after it are there.
+    @Test(arguments: gappedQueries)
     func aGapKeepsTheOtherTables(query: String) {
         let introducing: Set<String> = ["SELECT", "FROM", "JOIN", "UPDATE", "INSERT", "INTO", "WITH", "("]
         let lexer = SQLLexer(query)

@@ -48,9 +48,9 @@ extension SyntaxReader {
         case "KILL": readPhrases(CompletionKeywords.killTargets)
         case "COMMIT": readPhrases(CompletionKeywords.commitOptions)
         case "ROLLBACK": readPhrases(CompletionKeywords.rollbackOptions)
-        case "RELEASE": readPhrases(KeywordPhrases("SAVEPOINT"))
+        case "RELEASE": readPhrases(CompletionKeywords.releaseTargets)
         case "SAVEPOINT", "PREPARE", "EXECUTE", "DEALLOCATE", "XA", "RESET", "PURGE", "CHANGE", "INSTALL", "UNINSTALL", "SHUTDOWN", "HELP":
-            readPhrases(KeywordPhrases(""))
+            readPhrases(nil)
         case "HANDLER":
             next()
             readTable(block, role: .target)
@@ -63,10 +63,12 @@ extension SyntaxReader {
     }
 
     /// A verb, one of `phrases`, and whatever follows, of which nothing is known.
-    private mutating func readPhrases(_ phrases: KeywordPhrases) {
+    private mutating func readPhrases(_ phrases: KeywordPhrases?) {
         next()
-        offer(phrases.texts.isEmpty ? .nothing : .keywords, phrases.texts)
-        _ = acceptPhrase(phrases)
+        if let phrases {
+            offer(.keywords, phrases.texts)
+            _ = acceptPhrase(phrases)
+        }
         offer(.nothing)
         skipStatement()
         offer(.nothing)

@@ -200,7 +200,7 @@ extension SyntaxReader {
     private func operandKeywords(_ state: ExpressionState, _ context: ExpressionContext) -> [String] {
         var keywords: [String] = state.isAtStart ? context.openers : []
         if state.cases.last?.part == .value, state.sideOperands == 0 { keywords.append("WHEN") }
-        if context.clause == .set || context.clause == .values, context.call == nil { keywords.append("DEFAULT") }
+        if state.isAtStart, context.call == nil, context.clause == .set || context.clause == .values { keywords.append("DEFAULT") }
         if state.startsItem, state.isCondition(in: context) {
             keywords += CompletionKeywords.predicateStarters
         } else if state.isCompared, state.sideOperands == 0, !state.awaitsUnit {

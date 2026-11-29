@@ -88,8 +88,9 @@ struct SQLSyntaxRobustnessTests {
     @Test func wordSoup() async {
         let problems = await onDedicatedThread { () -> [String] in
             var generator = SeededGenerator(seed: 7)
-            let words: [String] = (SQLKeywords.all.sorted() + SQLKeywords.reserved.sorted() + ["(", "(", "(", ")", ")", ",", ".", "=", "*", "?", ";", "{", "}"]
-                + ["a", "t", "`x y`", "'s'", "1", "1.5", "@v", ":=", "->", "||", "\\N", "名", "_utf8mb4", "/*! x */", "-- c\n"])
+            var words: [String] = SQLKeywords.all.union(SQLKeywords.reserved).sorted()
+            for _ in 0..<20 { words += ["(", "(", ")", ",", ".", "=", "*", "?", ";", "{", "}"] }
+            for _ in 0..<10 { words += ["a", "t", "`x y`", "'s'", "1", "1.5", "@v", ":=", "->", "||", "\\N", "名", "_utf8mb4", "/*! x */", "-- c\n"] }
             var problems: [String] = []
             for _ in 0..<2_000 {
                 let count = Int.random(in: 0...40, using: &generator)

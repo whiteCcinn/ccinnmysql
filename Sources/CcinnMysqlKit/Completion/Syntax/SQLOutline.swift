@@ -6,11 +6,12 @@ import Foundation
 struct SQLOutline: Sendable, Equatable {
     /// Why a block is nested, which decides the names it sees.
     enum Nesting: Sendable, Equatable {
-        /// The statement itself.
+        /// The statement itself. There are several when a `;` is missing, and in the body of a routine.
         case statement
-        /// A subquery in an expression, or the query of `EXISTS`/`IN`: sees the enclosing block's sources.
+        /// A subquery in an expression, or the query of `EXISTS`/`IN`: sees the enclosing block's sources. So does the
+        /// body of a trigger, whose definition has the sources NEW and OLD.
         case subquery
-        /// `FROM ( … ) d`: does not see the enclosing block's sources.
+        /// `FROM ( … ) d`, and the query of INSERT … SELECT or CREATE … AS: does not see the enclosing block's sources.
         case derivedTable
         /// `LATERAL ( … ) d`: sees the sources before it.
         case lateral

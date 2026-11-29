@@ -468,7 +468,7 @@ extension SyntaxReader {
             switch option {
             case "RETURNS":
                 readDataType(CompletionKeywords.dataTypes)
-                if acceptPhrase(KeywordPhrases("CHARACTER SET, CHARSET")) != nil { readCharacterSet() }
+                if acceptPhrase(CompletionKeywords.characterSetOption) != nil { readCharacterSet() }
             case "COMMENT":
                 offer(.nothing)
                 next()
