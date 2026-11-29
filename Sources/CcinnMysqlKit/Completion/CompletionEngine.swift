@@ -146,9 +146,14 @@ public enum CompletionEngine {
         let simple = name.utf16.enumerated().allSatisfy { offset, unit in
             offset == 0 ? SQLLexer.isIdentifierStart(unit) && unit < 0x80 : SQLLexer.isIdentifierPart(unit) && unit < 0x80
         }
-        if simple, !SQLKeywords.reserved.contains(name.uppercased()) { return name }
+        if simple, !wordsToQuote.contains(name.uppercased()) { return name }
         return SQLText.quoteIdentifier(name)
     }
+
+    /// Words a server reserves (OFFSET: MariaDB), and words the reader takes for a clause, or for a modifier of SELECT
+    /// (SQL_CACHE), where a name may stand.
+    private static let wordsToQuote: Set<String> = SQLKeywords.reserved.union(CompletionKeywords.endsName)
+        .union(CompletionKeywords.selectModifierWords).union(["OFFSET"])
 }
 
 private extension CompletionPosition {
