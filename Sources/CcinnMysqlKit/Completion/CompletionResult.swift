@@ -25,6 +25,8 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
     public let continues: Bool
     /// The parts of `label` (UTF-16) that the typed letters matched, to highlight; set by ranking.
     public var matchedRanges: [Range<Int>] = []
+    /// The editor appends one space after the inserted text unless whitespace already follows.
+    public var trailingSpace: Bool = false
 
     public init(kind: Kind, label: String, insertText: String, detail: String?, documentation: String? = nil, relevance: Int = 0,
                 caretOffset: Int? = nil, continues: Bool = false) {
