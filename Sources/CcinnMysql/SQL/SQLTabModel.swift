@@ -348,8 +348,6 @@ final class SQLTabModel {
     /// gbk`, a CALL, an executable comment; see `SQLLexingMode.mayBeChanged`) has them read again; otherwise
     /// NO_BACKSLASH_ESCAPES comes with every reply's status.
     private func refreshLexingMode(after sql: String) async {
-        // Reading it would open the closed session's connection again.
-        guard !isClosed else { return }
         if lexingMode == nil || sessionCharset == nil || SQLLexingMode.mayBeChanged(by: sql, readAs: effectiveLexingMode) {
             await readLexingMode()
             return
