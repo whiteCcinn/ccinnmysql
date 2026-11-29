@@ -10,6 +10,8 @@ struct ScopeNames {
     private let qualifiers: [String?]
     /// The same unquoted, to be read.
     private let displays: [String?]
+    /// The level of the nearest source of each qualifier (lower-cased).
+    private let nearestLevels: [String: Int]
     /// The places of the sources by their qualifier (lower-cased), innermost first.
     private let placesByQualifier: [String: [Int]]
     /// The first place of every column set, innermost first.
@@ -21,6 +23,12 @@ struct ScopeNames {
         let merged = MergedColumns(of: sources, in: context)
         self.merged = merged
         counts = Self.counts(of: sources, merged)
+        var nearest: [String: Int] = [:]
+        for source in sources {
+            guard let qualifier = source.qualifier?.lowercased() else { continue }
+            nearest[qualifier] = min(nearest[qualifier] ?? source.level, source.level)
+        }
+        nearestLevels = nearest
         placesByQualifier = Dictionary(grouping: sources.indices) { sources[$0].qualifier?.lowercased() ?? "" }
         var seen = Set<ObjectIdentifier>()
         distinctPlaces = sources.indices.filter { seen.insert(ObjectIdentifier(sources[$0].columns)).inserted }
@@ -80,7 +88,7 @@ struct ScopeNames {
         let source = sources[index]
         guard isNearer(key, than: source.level) else { return false }
         guard let qualifier = source.qualifier else { return true }
-        return sources.contains { $0.level < source.level && $0.isNamed(qualifier) }
+        return (nearestLevels[qualifier.lowercased()] ?? source.level) < source.level
     }
 
     func qualifier(ofSource index: Int) -> String? { qualifiers.indices.contains(index) ? qualifiers[index] : nil }

@@ -30,6 +30,25 @@ struct CompletionDetailsTests {
         #expect(CompletionMatcher.match(name, CompletionNeedle(name)) == .whole, "as long as any name")
     }
 
+    @Test func shadowedSourcesStayLinear() async {
+        let growth = await measureGrowth(size: 250, make: { count -> (String, Int) in
+            let sources = (0..<count).map { "customers t\($0)" }.joined(separator: ", ")
+            let text = "SELECT * FROM \(sources) WHERE EXISTS (SELECT 1 FROM customers t0 WHERE "
+            return (text, (text as NSString).length)
+        }, run: { CompletionEngine.complete(text: $0.0, cursor: $0.1, schema: CompletionFixture.schema).items.count })
+        #expect(growth.isLinear, "\(growth)")
+    }
+
+    @Test func manyCommonTablesInManyBlocksStayLinear() async {
+        let growth = await measureGrowth(size: 200, make: { count -> (String, Int) in
+            let tables = (0..<count).map { "t\($0) AS (SELECT * FROM customers)" }.joined(separator: ", ")
+            let sources = (0..<count).map { "(SELECT * FROM t\($0)) d\($0)" }.joined(separator: ", ")
+            let text = "WITH \(tables) SELECT  FROM \(sources)"
+            return (text, (text as NSString).range(of: "SELECT  FROM").location + 7)
+        }, run: { CompletionEngine.complete(text: $0.0, cursor: $0.1, schema: CompletionFixture.schema).items.count })
+        #expect(growth.isLinear, "\(growth)")
+    }
+
     @Test func usageIsPreparedOncePerValue() {
         // The last value is kept process-wide, and other tests use theirs meanwhile: one of a few tries meets its own.
         let usage = CompletionUsage(counts: ["city": 3, "a name of this test": 1])

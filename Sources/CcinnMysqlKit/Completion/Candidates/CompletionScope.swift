@@ -122,8 +122,8 @@ struct CompletionScope {
     private var plainNames: [Int: PlainNames] = [:]
     /// Per block, its sources by what qualifies their columns (lower-cased).
     private var qualifiedSources: [Int: [String: [SQLOutline.Source]]] = [:]
-    /// Per block, the common tables a name in it may refer to, by lower-cased name.
-    private var commonTables: [Int: [String: SQLOutline.CommonTable]] = [:]
+    /// Per block with a WITH, what that defines.
+    private var definitions: [Int: Definitions] = [:]
     private var reported: Set<TableKey> = []
 
     init(outline: SQLOutline, schema: SchemaSnapshot) {
@@ -208,12 +208,44 @@ struct CompletionScope {
         return result
     }
 
+    /// The definitions of one WITH by lower-cased name, in their order.
+    private struct Definitions {
+        var positions: [String: [Int]] = [:]
+        /// The position of the definition a block is the body of.
+        var positionOfBody: [Int: Int] = [:]
+    }
+
+    /// The common table a name means in `index`: the innermost WITH that defines it and can be seen from there.
     private mutating func commonTable(named name: String, in index: Int) -> SQLOutline.CommonTable? {
-        if let known = commonTables[index] { return known[name.lowercased()] }
-        let visible = visibleCommonTables(in: index).map { ($0.name.lowercased(), $0) }
-        let byName = Dictionary(visible, uniquingKeysWith: { innermost, _ in innermost })
-        commonTables[index] = byName
-        return byName[name.lowercased()]
+        let name = name.lowercased()
+        var current = index
+        var body: Int?
+        for _ in 0...Self.maxDepth {
+            let owner = firstBranch(of: current)
+            guard let block = block(owner) else { return nil }
+            if !block.commonTables.isEmpty {
+                let definitions = definitions(of: block, owner)
+                let own = body.flatMap { definitions.positionOfBody[$0] }
+                // Inside a definition: those before it, and itself when recursive.
+                let end = own.map { block.commonTables[$0].isRecursive ? $0 + 1 : $0 } ?? block.commonTables.count
+                if let position = definitions.positions[name]?.first, position < end { return block.commonTables[position] }
+            }
+            body = block.nesting == .commonTable ? owner : nil
+            guard let parent = block.parent, parent < current else { return nil }
+            current = parent
+        }
+        return nil
+    }
+
+    private mutating func definitions(of block: SQLOutline.Block, _ owner: Int) -> Definitions {
+        if let known = definitions[owner] { return known }
+        var result = Definitions()
+        for (position, table) in block.commonTables.enumerated() {
+            result.positions[table.name.lowercased(), default: []].append(position)
+            if let body = table.body { result.positionOfBody[body] = position }
+        }
+        definitions[owner] = result
+        return result
     }
 
     // MARK: Columns
