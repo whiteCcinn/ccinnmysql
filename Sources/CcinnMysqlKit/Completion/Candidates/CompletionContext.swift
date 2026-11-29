@@ -53,6 +53,12 @@ struct CompletionContext: Sendable {
         return lexer.units[replacementRange.upperBound..<next.range.lowerBound].allSatisfy { $0 == 0x20 || $0 == 0x09 }
     }
 
+    /// A dot follows the name on its line: what it names qualifies something already.
+    var isFollowedByDot: Bool {
+        guard let next = nextToken, isPunctuation(next, 0x2E), next.range.lowerBound >= replacementRange.upperBound else { return false }
+        return lexer.units[replacementRange.upperBound..<next.range.lowerBound].allSatisfy { $0 == 0x20 || $0 == 0x09 }
+    }
+
     /// The keyword in upper case; `nil` for any other token.
     func word(of token: SQLToken) -> String? { token.kind == .keyword ? lexer.text(of: token).uppercased() : nil }
 

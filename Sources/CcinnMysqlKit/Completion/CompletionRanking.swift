@@ -7,15 +7,18 @@ enum CompletionRanking {
     /// asked for, then by match class (whatever was typed in full first, of any kind), relevance, usage, kind,
     /// then (once something is typed) shorter labels and natural order (`t2` before `t10`). While nothing is typed a
     /// segment that keeps its order (a table's columns) does, whatever was used lately. O(candidates); a back-quoted
-    /// name takes only names.
-    static func rank(_ pool: CompletionPool, prefix: String, limit: Int, quoted: Bool = false) -> [CompletionItem] {
+    /// name takes only names. `separated`: a word follows at once, so what goes in needs a space after it.
+    static func rank(_ pool: CompletionPool, prefix: String, limit: Int, quoted: Bool = false, separated: Bool = false) -> [CompletionItem] {
         let needle = CompletionNeedle(prefix)
         let length = prefix.utf16.count
         var best = TopK.Selection<Ranked>(count: limit) { precedes($0, $1, in: pool) }
         for (partIndex, part) in pool.parts.enumerated() where part.minimumPrefix <= length {
             rank(part, index: partIndex, needle, pool, quoted: quoted, into: &best)
         }
-        return best.sorted().map { finished($0, in: pool, prefix: prefix, needle) }
+        return best.sorted().map { (ranked: Ranked) -> CompletionItem in
+            let item = finished(ranked, in: pool, prefix: prefix, needle)
+            return separated && item.caretOffset == nil && !item.insertText.hasSuffix(".") ? item.with(trailingSpace: true) : item
+        }
     }
 
     private static func rank(_ part: CompletionPart, index partIndex: Int, _ needle: CompletionNeedle, _ pool: CompletionPool,
