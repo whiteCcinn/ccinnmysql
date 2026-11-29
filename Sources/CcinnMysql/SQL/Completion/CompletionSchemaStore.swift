@@ -57,7 +57,7 @@ final class CompletionSchemaStore {
 
     private var databases = CompletionDatabaseNames([])
     private var lists: [String: LoadedList] = [:]
-    private var listFailures: [String: Date] = [:]
+    private var listFailures: [String: SchemaLoadFailure] = [:]
     /// Under each database's cache name (`CompletionDatabaseNames`).
     private var columns = SchemaColumnCache()
     /// Requests' loads in flight, by table, likewise.
@@ -73,7 +73,9 @@ final class CompletionSchemaStore {
     private var focusMode = SQLLexingMode.standard
     private var focused: String?
     private let background = SerialBackgroundWork()
-    private var backgroundFailures: [String: Date] = [:]
+    private var backgroundFailures: [String: SchemaLoadFailure] = [:]
+    /// Something could not be reached since the last answer.
+    private var lostConnection = false
     /// The object list (`LoadedList.id`) each database's background load got through.
     private var preloadedLists: [String: UInt64] = [:]
 
@@ -198,6 +200,7 @@ final class CompletionSchemaStore {
     func objectsDidLoad(_ objects: CompletionObjectList) {
         // A list still on its way when its database was dropped says nothing about one created in its place.
         guard !isStopped, databases.all.isEmpty || databases.contains(objects.database) else { return }
+        serverAnswered()
         counter &+= 1
         lists[objects.database] = LoadedList(id: counter, objects: objects, loadedAt: now())
         listFailures[objects.database] = nil
@@ -214,13 +217,30 @@ final class CompletionSchemaStore {
         if !gone.isEmpty { columns.invalidate(gone) }
     }
 
-    func objectsDidFail(_ database: String) {
+    func objectsDidFail(_ database: String, _ error: any Error) {
         guard !isStopped else { return }
-        listFailures[database] = now()
+        listFailures[database] = failure(error)
+    }
+
+    /// Remembers that a load failed, for the next attempt's time.
+    private func failure(_ error: any Error) -> SchemaLoadFailure {
+        let failure = SchemaLoadFailure(error.loadFailureReason, at: now())
+        if failure.reason == .connection { lostConnection = true }
+        return failure
+    }
+
+    /// The server answered: nothing that could not be reached has to wait any longer.
+    private func serverAnswered() {
+        guard lostConnection else { return }
+        lostConnection = false
+        columns.forgetConnectionFailures()
+        relationships.forgetConnectionFailures()
+        listFailures = listFailures.filter { $0.value.reason != .connection }
+        backgroundFailures = backgroundFailures.filter { $0.value.reason != .connection }
     }
 
     private func mayLoadList(_ database: String) -> Bool {
-        lists[database] == nil && SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: now())
+        lists[database] == nil && SchemaCachePolicy.mayRetry(listFailures[database], now: now())
     }
 
     // MARK: Loading for a request
@@ -299,7 +319,8 @@ final class CompletionSchemaStore {
             await prepareAndPublish(answer, asked, startedAt: epoch)
         } catch {
             guard !isStopped, !error.isCancellation else { return }
-            columns.recordFailure(asked.keys.map { cacheKey($0, in: asked.database) }, startedAt: epoch, now: now())
+            let slots = asked.keys.map { cacheKey($0, in: asked.database) }
+            columns.recordFailure(slots, failure(error).reason, startedAt: epoch, now: now())
         }
     }
 
@@ -331,6 +352,7 @@ final class CompletionSchemaStore {
 
     private func publish(_ found: [TableKey: [ColumnInfo]], _ asked: DatabaseTables, startedAt epoch: UInt64) {
         guard !isStopped else { return }
+        serverAnswered()
         // The cached snapshot is one holder of the dictionary of columns. Others may remain, and the write below then
         // copies the dictionary, not the lists in it (some 0.02 ms for 2,000 tables): an index keeps the one of the last
         // request that named no table, and a request or a preparation in flight its own.
@@ -360,7 +382,7 @@ final class CompletionSchemaStore {
     private func reloadOldLists(in currentDatabase: String?, using text: String, mode: SQLLexingMode) {
         let moment = now()
         let old = lists.filter { (database: String, list: LoadedList) -> Bool in
-            SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment) && SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: moment)
+            SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment) && SchemaCachePolicy.mayRetry(listFailures[database], now: moment)
         }
         guard !old.isEmpty else { return }
         Task { [weak self] in
@@ -461,7 +483,8 @@ final class CompletionSchemaStore {
     }
 
     private func mayPreload(_ database: String) -> Bool {
-        SchemaCachePolicy.mayRetry(failedAt: backgroundFailures[database], now: now())
+        // A minute whatever the reason: nobody waits for it, and any answer ends a lost connection.
+        SchemaCachePolicy.mayRetry(failedAt: backgroundFailures[database]?.at, now: now())
     }
 
     private func startBackground() {
@@ -485,7 +508,7 @@ final class CompletionSchemaStore {
             try await loadBatches(plan.others, of: database, piece: piece)
             if background.isCurrent(piece) { preloadedLists[database] = list.id }
         } catch {
-            if !isStopped, !error.isCancellation { backgroundFailures[database] = now() }
+            if !isStopped, !error.isCancellation { backgroundFailures[database] = failure(error) }
         }
     }
 
@@ -501,7 +524,7 @@ final class CompletionSchemaStore {
             }
         } catch {
             guard !isStopped, !error.isCancellation else { return }
-            columns.recordFailure(columns.stale(now: now()).intersection(old), startedAt: epoch, now: now())
+            columns.recordFailure(columns.stale(now: now()).intersection(old), failure(error).reason, startedAt: epoch, now: now())
         }
     }
 

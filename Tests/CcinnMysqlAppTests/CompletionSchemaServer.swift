@@ -192,6 +192,8 @@ final class CompletionSchemaHarness {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     /// What `loadObjectList` finds, per database; a database without an entry fails to load.
     var objectLists: [String: [DatabaseObject]] = [:]
+    /// Why a list without an entry fails.
+    var listError: any Error = MySQLError(.server, "denied", code: 1044)
     private(set) var listLoads: [String] = []
 
     init(_ server: CompletionSchemaServer, opensTableFiles: Bool = false, namesAreCaseSensitive: Bool = false,
@@ -234,7 +236,7 @@ final class CompletionSchemaHarness {
     private func loadList(_ database: String) async {
         listLoads.append(database)
         await Task.yield()
-        guard let objects = objectLists[database] else { return store.objectsDidFail(database) }
+        guard let objects = objectLists[database] else { return store.objectsDidFail(database, listError) }
         store.objectsDidLoad(await store.prepareList(of: database, objects: objects))
     }
 

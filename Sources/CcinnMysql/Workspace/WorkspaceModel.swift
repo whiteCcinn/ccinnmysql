@@ -212,7 +212,7 @@ final class WorkspaceModel {
                 completionSchema.objectsDidLoad(list)
             } catch {
                 guard objectLoadGenerations[database] == generation, !Task.isCancelled else { return }
-                completionSchema.objectsDidFail(database)
+                completionSchema.objectsDidFail(database, error)
                 // A reload that fails keeps the list already shown.
                 if case .loaded? = databaseStates[database] { return }
                 databaseStates[database] = .failed(describe(error))

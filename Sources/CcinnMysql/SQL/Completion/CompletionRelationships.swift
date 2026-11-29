@@ -9,7 +9,7 @@ final class CompletionRelationships {
     private struct Declared {
         var relationships: [SchemaRelationship] = []
         var loadedAt: Date?
-        var failedAt: Date?
+        var failure: SchemaLoadFailure?
         /// The newest load; an older one's answer is ignored.
         var generation: UInt64 = 0
     }
@@ -48,7 +48,7 @@ final class CompletionRelationships {
     func needsDeclared(_ database: String) -> Bool {
         guard let state = declared[database] else { return true }
         let moment = now()
-        guard SchemaCachePolicy.mayRetry(failedAt: state.failedAt, now: moment) else { return false }
+        guard SchemaCachePolicy.mayRetry(state.failure, now: moment) else { return false }
         return state.loadedAt.map { SchemaCachePolicy.isStale(loadedAt: $0, now: moment) } ?? true
     }
 
@@ -65,11 +65,11 @@ final class CompletionRelationships {
             let changed = declared[database]?.relationships != relationships
             declared[database]?.relationships = relationships
             declared[database]?.loadedAt = now()
-            declared[database]?.failedAt = nil
+            declared[database]?.failure = nil
             if changed { merge() }
         } catch {
             guard !isStopped, declared[database]?.generation == generation else { return }
-            declared[database]?.failedAt = now()
+            declared[database]?.failure = SchemaLoadFailure(error.loadFailureReason, at: now())
             guard error.isServerRefusal else { throw error }
         }
     }
@@ -78,6 +78,11 @@ final class CompletionRelationships {
     func reloadDeclared(_ database: String, tables: [String]?) {
         guard !isStopped, hasDeclared(database) else { return }
         Task { [weak self] in try? await self?.loadDeclared(database, tables: tables) }
+    }
+
+    /// The server answers again.
+    func forgetConnectionFailures() {
+        for database in declared.keys where declared[database]?.failure?.reason == .connection { declared[database]?.failure = nil }
     }
 
     // MARK: Knowledge base
@@ -110,7 +115,7 @@ final class CompletionRelationships {
     func expire() {
         for database in declared.keys {
             declared[database]?.loadedAt = nil
-            declared[database]?.failedAt = nil
+            declared[database]?.failure = nil
         }
         for database in known.keys { known[database]?.checkedAt = .distantPast }
     }
@@ -154,6 +159,15 @@ extension Error {
     var isServerRefusal: Bool {
         guard let error = self as? MySQLError else { return false }
         return error.kind == .server || error.kind == .authentication
+    }
+
+    /// What a failed load says: nothing about what was asked, when the server could not be reached.
+    var loadFailureReason: SchemaLoadFailure.Reason {
+        guard let error = self as? MySQLError else { return .refused }
+        switch error.kind {
+        case .network, .connectionClosed, .dns, .sshTunnel: return .connection
+        default: return .refused
+        }
     }
 
     /// The work was abandoned, which says nothing about the server.

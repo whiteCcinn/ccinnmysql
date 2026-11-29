@@ -61,13 +61,39 @@ public enum SchemaCachePolicy {
     public static let maxAge: TimeInterval = 300
     /// A database whose object list failed to load (no privilege, gone) is not asked again on every key.
     public static let failureBackoff: TimeInterval = 60
+    /// After a lost connection, which says nothing about what was asked: one attempt this often while something is
+    /// needed and the server cannot be reached.
+    public static let connectionBackoff: TimeInterval = 5
 
     public static func isStale(loadedAt: Date, now: Date) -> Bool {
         now.timeIntervalSince(loadedAt) > maxAge
     }
 
+    public static func mayRetry(_ failure: SchemaLoadFailure?, now: Date) -> Bool {
+        guard let failure else { return true }
+        return now.timeIntervalSince(failure.at) > (failure.reason == .connection ? connectionBackoff : failureBackoff)
+    }
+
     public static func mayRetry(failedAt: Date?, now: Date) -> Bool {
         guard let failedAt else { return true }
         return now.timeIntervalSince(failedAt) > failureBackoff
+    }
+}
+
+/// Why something could not be loaded, and when.
+public struct SchemaLoadFailure: Sendable, Equatable {
+    public enum Reason: Sendable, Equatable {
+        /// The server said no, did not find it, or took too long.
+        case refused
+        /// The server could not be reached.
+        case connection
+    }
+
+    public let reason: Reason
+    public let at: Date
+
+    public init(_ reason: Reason, at date: Date) {
+        self.reason = reason
+        at = date
     }
 }

@@ -46,7 +46,7 @@ struct SchemaColumnCacheTests {
         var cache = SchemaColumnCache()
         _ = cache.store([key("orders"): [column("id")]], asked: [key("orders")], startedAt: cache.epoch, now: start)
         let later = start.addingTimeInterval(SchemaCachePolicy.maxAge + 1)
-        cache.recordFailure([key("orders"), key("customers")], startedAt: cache.epoch, now: later)
+        cache.recordFailure([key("orders"), key("customers")], .refused, startedAt: cache.epoch, now: later)
         #expect(cache.columns[key("orders")] != nil)
         #expect(cache.stale(now: later).isEmpty)
         #expect(!cache.needsLoad(key("customers"), now: later))
@@ -68,11 +68,26 @@ struct SchemaColumnCacheTests {
         #expect(cache.columns[key("orders")]?.map(\.name) == ["new"])
     }
 
+    @Test func aLostConnectionSaysLittleAboutATable() {
+        var cache = SchemaColumnCache()
+        cache.recordFailure([key("orders")], .connection, startedAt: cache.epoch, now: start)
+        cache.recordFailure([key("customers")], .refused, startedAt: cache.epoch, now: start)
+        #expect(!cache.needsLoad(key("orders"), now: start.addingTimeInterval(SchemaCachePolicy.connectionBackoff - 1)))
+        let soon = start.addingTimeInterval(SchemaCachePolicy.connectionBackoff + 1)
+        #expect(cache.needsLoad(key("orders"), now: soon))
+        #expect(!cache.needsLoad(key("customers"), now: soon), "the server said no")
+        var again = cache
+        again.recordFailure([key("orders")], .connection, startedAt: again.epoch, now: start)
+        again.forgetConnectionFailures()
+        #expect(again.needsLoad(key("orders"), now: start), "the connection is back")
+        #expect(!again.needsLoad(key("customers"), now: start))
+    }
+
     @Test func aFailureFromBeforeADropDoesNotDelayTheNextLoad() {
         var cache = SchemaColumnCache()
         let before = cache.epoch
         cache.invalidate([key("orders")])
-        cache.recordFailure([key("orders"), key("customers")], startedAt: before, now: start)
+        cache.recordFailure([key("orders"), key("customers")], .refused, startedAt: before, now: start)
         #expect(cache.needsLoad(key("orders"), now: start))
         #expect(!cache.needsLoad(key("customers"), now: start))
     }

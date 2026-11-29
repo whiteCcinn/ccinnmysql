@@ -508,6 +508,89 @@ struct CompletionSchemaChangeTests {
     }
 }
 
+/// A connection that broke, and came back.
+@Suite("Completion schema: lost connections", .serialized)
+@MainActor
+struct CompletionConnectionFailureTests {
+    private let server = CompletionSchemaServer(tables: ["shop": ["orders": [column("id")], "customers": [column("id")]], "crm": ["leads": [column("id")]]])
+
+    private func harness() -> CompletionSchemaHarness {
+        let harness = CompletionSchemaHarness(server)
+        harness.store.setDatabases(["shop", "crm"])
+        harness.list(["orders", "customers"], in: "shop")
+        harness.publish("shop")
+        return harness
+    }
+
+    @Test func aTableIsAskedForAgainAfterSecondsNotAMinute() async {
+        let harness = harness()
+        await server.refuseColumns(broken)
+        for _ in 0..<10 { await harness.store.load(columns: [key("orders")], databases: []).value }
+        #expect(await server.columnQueries.count == 1, "not on every key")
+        await server.refuseColumns(nil)
+        harness.now += SchemaCachePolicy.connectionBackoff + 1
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(harness.columns("shop", "orders") == ["id"])
+    }
+
+    @Test func whatTheServerRefusesStillWaitsAMinute() async {
+        let harness = harness()
+        await server.refuseColumns(refusal)
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        harness.now += SchemaCachePolicy.connectionBackoff + 1
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(await server.columnQueries.count == 1)
+    }
+
+    @Test func oneAnswerBringsEverythingBack() async {
+        let harness = harness()
+        await server.refuseColumns(broken)
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        await server.refuseColumns(nil)
+        await harness.store.load(columns: [key("customers")], databases: []).value
+        #expect(harness.columns("shop", "customers") != nil)
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(harness.columns("shop", "orders") != nil, "at once: the connection works")
+    }
+
+    @Test func aListThatArrivesBringsThemBackToo() async {
+        let harness = harness()
+        await server.refuseColumns(broken)
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        await server.refuseColumns(nil)
+        harness.publish("shop")
+        await harness.store.load(columns: [key("orders")], databases: []).value
+        #expect(harness.columns("shop", "orders") != nil)
+    }
+
+    @Test func listsWaitLikeColumns() async {
+        let harness = harness()
+        harness.listError = broken
+        for _ in 0..<5 { await harness.store.load(columns: [], databases: ["crm"]).value }
+        #expect(harness.listLoads == ["crm"])
+        harness.list(["leads"], in: "crm")
+        harness.now += SchemaCachePolicy.connectionBackoff + 1
+        await harness.store.load(columns: [], databases: ["crm"]).value
+        #expect(harness.store.snapshot(currentDatabase: "crm").objects(in: "crm")?.count == 1)
+    }
+
+    @Test func theBackgroundLoadGoesOnOnceARequestGotThrough() async {
+        let harness = harness()
+        await server.refuseColumns(broken)
+        harness.store.focus(on: "shop", text: "SELECT * FROM customers")
+        #expect(await harness.eventually { await server.columnQueries.count == 1 })
+        for _ in 0..<5 { harness.store.requested(in: "shop") }
+        await harness.settle()
+        #expect(await server.columnQueries.count == 1, "it does not knock on every key")
+        await server.refuseColumns(nil)
+        await server.set("leads", [column("id")], in: "crm")
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        harness.store.requested(in: "shop")
+        #expect(await harness.eventually { harness.columns("shop", "orders") != nil && harness.columns("shop", "customers") != nil })
+    }
+}
+
 /// Columns that got old reload whatever database the tab is in.
 @Suite("Completion schema: old columns", .serialized)
 @MainActor
@@ -746,7 +829,7 @@ struct CompletionPreloadTests {
         let harness = harness(server)
         harness.list((0..<1_000).map { "t\($0)" }, in: "shop")
         harness.publish("shop")
-        await server.refuseColumns(broken)
+        await server.refuseColumns(MySQLError(.timeout, "The statement did not finish within 30s"))
         harness.store.focus(on: "shop", text: "")
         #expect(await harness.eventually { await server.columnQueries.count == 1 })
         for _ in 0..<5 {
