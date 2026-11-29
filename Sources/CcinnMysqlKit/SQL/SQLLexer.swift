@@ -50,6 +50,13 @@ public struct SQLLexer: Sendable {
         self.init(text, backslashEscapes: mode.backslashEscapes, ansiQuotes: mode.ansiQuotes)
     }
 
+    /// A lexer over units already at hand.
+    init(units: [UInt16], mode: SQLLexingMode) {
+        self.units = units
+        backslashEscapes = mode.backslashEscapes
+        ansiQuotes = mode.ansiQuotes
+    }
+
     public var mode: SQLLexingMode { SQLLexingMode(backslashEscapes: backslashEscapes, ansiQuotes: ansiQuotes) }
 
     public static func tokenize(_ text: String) -> [SQLToken] {
@@ -79,7 +86,18 @@ public struct SQLLexer: Sendable {
     public func tokens() -> [SQLToken] {
         var tokens: [SQLToken] = []
         tokens.reserveCapacity(units.count / 4)
-        var index = 0
+        scan(from: 0, into: &tokens) { _ in true }
+        return tokens
+    }
+
+    /// The last tokens the meaning of the next one can depend on: `t.5e` is a name after `t` and `.`, a number after `)` and `.`.
+    static let contextLength = 2
+
+    /// Appends the tokens from `start` on to `tokens`, up to and including the first that `goesOn` refuses. `start` is 0 or
+    /// where a token of the text ends; `tokens` then ends with that token and the one before it, if there is one.
+    @inline(__always)
+    func scan(from start: Int, into tokens: inout [SQLToken], while goesOn: (SQLToken) -> Bool) {
+        var index = start
         let count = units.count
         while index < count {
             let unit = units[index]
@@ -151,8 +169,8 @@ public struct SQLLexer: Sendable {
                     tokens.append(SQLToken(kind: .operator, range: start..<index))
                 }
             }
+            if let last = tokens.last, !goesOn(last) { return }
         }
-        return tokens
     }
 
     // MARK: Scanners

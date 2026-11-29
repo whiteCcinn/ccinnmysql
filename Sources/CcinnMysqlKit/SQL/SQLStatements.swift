@@ -33,54 +33,26 @@ public enum SQLStatementSplitter {
     }
 
     private static func scan(_ script: String, mode: SQLLexingMode) -> (statements: [SQLStatement], delimiterCommands: Int) {
-        let backslashEscapes = mode.backslashEscapes
-        var delimiterCommands = 0
         let units = Array(script.utf16)
+        var scanner = SQLStatementScanner(units: units, mode: mode)
         var statements: [SQLStatement] = []
-        var delimiter: [UInt16] = [0x3B]
-        var start = 0
-        var index = 0
-        let count = units.count
+        var delimiterCommands = 0
 
-        func flush(_ end: Int) {
-            guard let range = significantRange(units, start..<end) else { return }
+        func add(_ range: Range<Int>?) {
+            guard let range else { return }
             statements.append(SQLStatement(text: String(decoding: units[range], as: UTF16.self), range: range))
         }
 
-        while index < count {
-            let unit = units[index]
-            // A DELIMITER command: only at the start of a line, before any statement text.
-            if (unit == 0x44 || unit == 0x64), significantRange(units, start..<index) == nil, isLineStart(units, index),
-               let (newDelimiter, lineEnd) = delimiterCommand(units, at: index) {
-                delimiterCommands += 1
-                if !newDelimiter.isEmpty { delimiter = newDelimiter }
-                index = lineEnd
-                start = lineEnd
-                continue
-            }
-            if matches(units, delimiter, at: index) {
-                flush(index)
-                index += delimiter.count
-                start = index
-                continue
-            }
-            switch unit {
-            case 0x27, 0x22: // ' "
-                index = endOfQuoted(units, from: index, quote: unit, backslash: backslashEscapes && !(unit == 0x22 && mode.ansiQuotes))
-            case 0x60: // `
-                index = endOfQuoted(units, from: index, quote: unit, backslash: false)
-            case 0x23: // #
-                index = endOfLine(units, from: index)
-            case 0x2D where index + 1 < count && units[index + 1] == 0x2D && SQLLexer.endsDashComment(index + 2 < count ? units[index + 2] : nil):
-                index = endOfLine(units, from: index)
-            case 0x2F where index + 1 < count && units[index + 1] == 0x2A:
-                index = endOfBlockComment(units, from: index)
-            default:
-                index += 1
+        while true {
+            switch scanner.next(stoppingAt: .max) {
+            case let .statementEnd(range): add(range)
+            case .delimiterCommand: delimiterCommands += 1
+            case .paused: continue
+            case let .end(range):
+                add(range)
+                return (statements, delimiterCommands)
             }
         }
-        flush(count)
-        return (statements, delimiterCommands)
     }
 
     /// The statement containing `offset` (UTF-16). A cursor right after a statement's delimiter or in the
@@ -195,6 +167,92 @@ public enum SQLStatementSplitter {
             index += 1
         }
         return units.count
+    }
+}
+
+/// Reads a script statement by statement, as `SQLStatementSplitter` splits it. It can stop anywhere between two tokens, and
+/// go on later from the state it stopped in.
+struct SQLStatementScanner {
+    /// Where the scan stands. What follows depends on it and on the units from `index` on alone (and, where no statement
+    /// text has been read, on whether `index` is at the start of a line).
+    struct State: Sendable, Equatable {
+        /// The next unit to read.
+        var index = 0
+        /// Where the statement being read starts, its leading comments and blanks included.
+        var start = 0
+        /// Statement text has been read since `start`, not only comments and blanks.
+        var hasText = false
+        var delimiter: [UInt16] = [0x3B]
+    }
+
+    enum Event: Equatable {
+        /// A delimiter, and the statement it ends, unless that is empty.
+        case statementEnd(Range<Int>?)
+        /// A `DELIMITER` line.
+        case delimiterCommand
+        /// The limit is reached.
+        case paused
+        /// The end of the script, and the statement it ends, unless that is empty.
+        case end(Range<Int>?)
+    }
+
+    let units: [UInt16]
+    let mode: SQLLexingMode
+    private(set) var state: State
+
+    init(units: [UInt16], mode: SQLLexingMode, state: State = State()) {
+        self.units = units
+        self.mode = mode
+        self.state = state
+    }
+
+    /// Reads up to the next delimiter or `DELIMITER` line, or the first place between two tokens from `limit` on.
+    mutating func next(stoppingAt limit: Int) -> Event {
+        let count = units.count
+        var index = state.index
+        let start = state.start
+        while index < count {
+            if index >= limit {
+                state.index = index
+                return .paused
+            }
+            let unit = units[index]
+            // A DELIMITER command: only at the start of a line, before any statement text.
+            if unit == 0x44 || unit == 0x64, !hasText(before: index), SQLStatementSplitter.isLineStart(units, index),
+               let (newDelimiter, lineEnd) = SQLStatementSplitter.delimiterCommand(units, at: index) {
+                state = State(index: lineEnd, start: lineEnd, delimiter: newDelimiter.isEmpty ? state.delimiter : newDelimiter)
+                return .delimiterCommand
+            }
+            if SQLStatementSplitter.matches(units, state.delimiter, at: index) {
+                let next = index + state.delimiter.count
+                state = State(index: next, start: next, delimiter: state.delimiter)
+                return .statementEnd(SQLStatementSplitter.significantRange(units, start..<index))
+            }
+            switch unit {
+            case 0x27, 0x22: // ' "
+                let backslash = mode.backslashEscapes && !(unit == 0x22 && mode.ansiQuotes)
+                index = SQLStatementSplitter.endOfQuoted(units, from: index, quote: unit, backslash: backslash)
+            case 0x60: // `
+                index = SQLStatementSplitter.endOfQuoted(units, from: index, quote: unit, backslash: false)
+            case 0x23: // #
+                index = SQLStatementSplitter.endOfLine(units, from: index)
+            case 0x2D where index + 1 < count && units[index + 1] == 0x2D && SQLLexer.endsDashComment(index + 2 < count ? units[index + 2] : nil):
+                index = SQLStatementSplitter.endOfLine(units, from: index)
+            case 0x2F where index + 1 < count && units[index + 1] == 0x2A:
+                index = SQLStatementSplitter.endOfBlockComment(units, from: index)
+            default:
+                index += 1
+            }
+        }
+        state.index = index
+        return .end(SQLStatementSplitter.significantRange(units, start..<count))
+    }
+
+    /// Whether statement text stands between the start of the statement and `index`. Once it does, it does up to the end
+    /// of the statement.
+    mutating func hasText(before index: Int) -> Bool {
+        if !state.hasText { state.hasText = SQLStatementSplitter.significantRange(units, state.start..<index) != nil }
+        return state.hasText
     }
 }
 
