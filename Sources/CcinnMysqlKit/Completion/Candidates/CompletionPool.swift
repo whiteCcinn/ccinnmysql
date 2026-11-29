@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A segment as one position offers it.
 struct CompletionPart: Sendable {
@@ -30,13 +31,27 @@ struct CompletionPart: Sendable {
     }
 }
 
-/// How often names were used, in buckets, looked up by the hash of a label.
-struct CompletionUsageIndex: Sendable {
+/// How often names were used, in buckets, looked up by the hash of a label. Immutable; kept for as long as requests come
+/// with the same value.
+final class CompletionUsageIndex: Sendable {
     static let none = CompletionUsageIndex(.none)
 
     private let buckets: [UInt64: Int]
 
-    init(_ usage: CompletionUsage) {
+    /// The index of the last request, and what it was made of.
+    private static let last = OSAllocatedUnfairLock<(counts: [String: Int], index: CompletionUsageIndex)?>(initialState: nil)
+
+    /// Made once per value: requests pass the same one until something is used.
+    static func index(of usage: CompletionUsage) -> CompletionUsageIndex {
+        guard !usage.counts.isEmpty else { return .none }
+        // The same value shares its storage, so comparing it costs nothing.
+        if let last = last.withLock({ $0 }), last.counts == usage.counts { return last.index }
+        let index = CompletionUsageIndex(usage)
+        last.withLock { $0 = (usage.counts, index) }
+        return index
+    }
+
+    private init(_ usage: CompletionUsage) {
         var buckets: [UInt64: Int] = [:]
         buckets.reserveCapacity(usage.counts.count)
         var bytes: [UInt8] = []
@@ -72,6 +87,6 @@ final class CompletionPool: Sendable {
 
     init(parts: [CompletionPart], usage: CompletionUsage) {
         self.parts = parts.filter { !$0.segment.items.isEmpty }
-        self.usage = usage.counts.isEmpty ? .none : CompletionUsageIndex(usage)
+        self.usage = CompletionUsageIndex.index(of: usage)
     }
 }

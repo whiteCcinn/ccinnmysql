@@ -4,21 +4,25 @@ import MySQLKit
 /// What an expression's operand can be: columns, values, aliases, functions, join conditions.
 extension CandidateCollector {
     /// As many columns as one list considers.
-    private static let maxColumns = 20_000
+    static let maxColumns = 20_000
 
     mutating func addOperand(_ operand: CompletionPosition.Operand, isJoinCondition: Bool) {
         if operand.ordersSetOperation {
             addResultNames()
             return
         }
-        let limit = operand.clause == .on ? context.cursor : nil
-        let names = ScopeNames(scope.visibleSources(of: context.position.block, before: limit), in: context)
-        if isJoinCondition { addJoinConditions(names) }
+        let cursor = context.cursor
+        let sides = operand.clause == .on ? JoinSides.ofCondition(in: context) : nil
+        let names = ScopeNames(scope.visibleSources(of: context.position.block) { (source: SQLOutline.Source) -> Bool in
+            guard operand.clause == .on else { return true }
+            return sides?.contains(source, before: cursor) ?? (source.range.upperBound <= cursor)
+        }, in: context)
+        if isJoinCondition { addJoinConditions(names, sides) }
         let comparison = operand.comparedWith.flatMap { names.resolve($0) }
             .map { ColumnComparison(source: $0.source, column: $0.column, schema: schema) }
         if let comparison, operand.isEquality { addValues(of: comparison) }
         addOutputs(operand, names)
-        addColumns(operand, names, comparison)
+        addColumns(operand, names, comparison, sides)
         addDefinedColumns()
         let hasColumns = hasColumnsOrSnippets
         if operand.clause != .values || context.isWidened { addQualifiers(names.sources) }
@@ -38,8 +42,8 @@ extension CandidateCollector {
 
     // MARK: Columns
 
-    private mutating func addColumns(_ operand: CompletionPosition.Operand, _ names: ScopeNames, _ comparison: ColumnComparison?) {
-        let joined = operand.clause == .on ? names.sources.lastIndex { $0.level == 0 } : nil
+    private mutating func addColumns(_ operand: CompletionPosition.Operand, _ names: ScopeNames, _ comparison: ColumnComparison?,
+                                     _ sides: JoinSides?) {
         let grouped = operand.clause == .groupBy ? groupedColumns(names) : []
         let listed = Set(operand.listed.compactMap { names.resolve($0).map { Place(source: $0.source, key: $0.column.key) } })
         let dropsListed = operand.clause == .groupBy || operand.clause == .orderBy
@@ -49,7 +53,7 @@ extension CandidateCollector {
                 let place = Place(source: index, key: column.key)
                 let isListed = listed.contains(place)
                 if grouped.contains(place) || (isListed && dropsListed) || names.isHidden(column.key, ofSource: index) { continue }
-                var relevance = comparison?.relevance(of: column, ofSource: index) ?? baseRelevance(of: source, isJoined: index == joined)
+                var relevance = comparison?.relevance(of: column, ofSource: index) ?? baseRelevance(of: source, isJoined: sides?.isRight(source.outline) ?? false)
                 if operand.clause == .values { relevance = CompletionRelevance.unlikely }
                 if isListed || isSelf(column, index, comparison, operand) { relevance -= 50 }
                 add(CompletionItem(column: column.name, info: column.info, source: names.display(ofSource: index),
@@ -125,8 +129,9 @@ extension CandidateCollector {
         case .groupBy:
             addGroupedOutputs(block, operand, names)
         case .orderBy, .having:
+            let listed = ListedNames(operand.listed)
             for output in block.outputs {
-                guard let alias = output.alias, !isListed([alias], in: operand) else { continue }
+                guard let alias = output.alias, !alias.isEmpty, !listed.contains([alias]) else { continue }
                 addOutputAlias(alias, relevance: CompletionRelevance.outputAlias)
             }
         case .select, .from, .on, .using, .where, .window, .limit, .set, .values, .returning, .call, .other:
@@ -138,53 +143,55 @@ extension CandidateCollector {
         add(CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "output", relevance: relevance))
     }
 
-    private func isListed(_ path: [String], in operand: CompletionPosition.Operand) -> Bool {
-        operand.listed.contains { listed in
-            listed.count == path.count && zip(listed, path).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
-        }
+    /// The names of a list, to look others up by.
+    private struct ListedNames {
+        private let keys: Set<String>
+
+        init(_ paths: [[String]]) { keys = Set(paths.map(Self.key)) }
+
+        func contains(_ path: [String]) -> Bool { keys.contains(Self.key(path)) }
+
+        private static func key(_ path: [String]) -> String { path.joined(separator: "\u{1F}").lowercased() }
     }
 
     private mutating func addGroupedOutputs(_ block: SQLOutline.Block, _ operand: CompletionPosition.Operand, _ names: ScopeNames) {
+        let listed = ListedNames(operand.listed)
         var texts: [String] = []
+        var seen = Set<String>()
         var isWhole = operand.listed.isEmpty
         var items: [CompletionItem] = []
+        func add(_ text: String, isListed: Bool, _ item: (Int) -> CompletionItem) {
+            guard seen.insert(text).inserted else { return }
+            texts.append(text)
+            if !isListed { items.append(item(max(CompletionRelevance.groupedOutput - items.count, CompletionRelevance.column + 1))) }
+        }
         for output in block.outputs {
-            let relevance = max(CompletionRelevance.groupedOutput - items.count, CompletionRelevance.column + 1)
-            switch output.value {
-            case .star:
+            let grouping = GroupingItem(output, in: context) { (alias: String) -> Bool in names.isOwnColumn(alias) }
+            switch grouping {
+            case .none:
                 isWhole = false
+            case .needless:
+                continue
             case let .column(path):
-                texts.append(context.qualified(path))
-                guard let name = path.last, !isListed(path, in: operand) else { continue }
                 let resolved = names.resolve(path)
                 let source = resolved.flatMap { names.display(ofSource: $0.source) }
-                items.append(CompletionItem(column: resolved?.column.name ?? name, info: resolved?.column.info, source: source,
-                                            insertText: context.qualified(path), relevance: relevance))
-            case .expression(hasAggregate: true):
-                continue
-            case .expression:
-                if let alias = output.alias {
-                    texts.append(context.written(alias))
-                    guard !isListed([alias], in: operand) else { continue }
-                    items.append(CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "output", relevance: relevance))
-                } else if let text = sourceText(of: output) {
-                    texts.append(text)
-                } else {
-                    isWhole = false
+                add(context.qualified(path), isListed: listed.contains(path)) { (relevance: Int) -> CompletionItem in
+                    CompletionItem(column: resolved?.column.name ?? path.last ?? "", info: resolved?.column.info, source: source,
+                                   insertText: context.qualified(path), relevance: relevance)
+                }
+            case let .alias(alias):
+                add(context.written(alias), isListed: listed.contains([alias])) { (relevance: Int) -> CompletionItem in
+                    CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "output", relevance: relevance)
+                }
+            case let .expression(text):
+                // An expression never stands in back-quotes.
+                add(text, isListed: context.isQuoted) { (relevance: Int) -> CompletionItem in
+                    CompletionItem(kind: .alias, label: Self.shortened(text), insertText: text, detail: "output", relevance: relevance)
                 }
             }
         }
-        if isWhole, texts.count >= 2 {
-            addList(texts, detail: "all \(texts.count) of the SELECT list")
-        }
-        for item in items { add(item) }
-    }
-
-    /// An expression of the SELECT list, short enough to repeat.
-    private func sourceText(of output: SQLOutline.Output) -> String? {
-        guard !output.range.isEmpty, output.range.count <= 120 else { return nil }
-        let text = context.lexer.text(in: output.range)
-        return text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isWhitespace).joined(separator: " ") : text
+        if isWhole, texts.count >= 2 { addList(texts, detail: "all \(texts.count) of the SELECT list") }
+        for item in items { self.add(item) }
     }
 
     /// The columns of the SELECT list, which `addGroupedOutputs` lists.
@@ -204,8 +211,10 @@ extension CandidateCollector {
                            documentation: Self.shortened(text, to: 400), relevance: CompletionRelevance.wholeClause), matching: 0..<0)
     }
 
+    /// One line, so long.
     private static func shortened(_ text: String, to length: Int = 60) -> String {
-        text.count <= length ? text : text.prefix(length - 1) + "…"
+        let line = text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isNewline).joined(separator: " ") : text
+        return line.count <= length ? line : line.prefix(length - 1) + "…"
     }
 
     // MARK: Qualifiers
@@ -272,21 +281,27 @@ extension CandidateCollector {
 
     // MARK: Join conditions
 
-    /// `JOIN customers c ON |`: how it joins the sources before it, nearest first among the equally certain.
-    private mutating func addJoinConditions(_ names: ScopeNames) {
+    /// `JOIN customers c ON |`: how its sides join, the nearest sources first among the equally certain.
+    private mutating func addJoinConditions(_ names: ScopeNames, _ sides: JoinSides?) {
+        guard let sides else { return }
         let own = names.sources.indices.filter { names.sources[$0].level == 0 }
-        guard let joined = own.last, let qualifier = names.qualifier(ofSource: joined) else { return }
+        let right = own.filter { sides.isRight(names.sources[$0].outline) }
+        let left = own.filter { !sides.isRight(names.sources[$0].outline) }
         let finder = JoinConditions(schema: schema)
-        for index in own.dropLast().reversed().prefix(JoinConditions.maxSources) {
-            guard let other = names.qualifier(ofSource: index) else { continue }
-            for condition in finder.conditions(joining: names.sources[joined], to: names.sources[index]) {
-                let pairs = condition.pairs.map { (pair: JoinCondition.Pair) -> String in
-                    "\(qualifier).\(context.written(pair.joined)) = \(other).\(context.written(pair.source))"
+        // Both sides may be many; what is looked at is bounded.
+        for joined in right.reversed().prefix(JoinConditions.maxSources) {
+            guard let qualifier = names.qualifier(ofSource: joined) else { continue }
+            for index in left.reversed().prefix(JoinConditions.maxSources) where own.count <= JoinConditions.maxSources || joined == right.last {
+                guard let other = names.qualifier(ofSource: index) else { continue }
+                for condition in finder.conditions(joining: names.sources[joined], to: names.sources[index]) {
+                    let pairs = condition.pairs.map { (pair: JoinCondition.Pair) -> String in
+                        "\(qualifier).\(context.written(pair.joined)) = \(other).\(context.written(pair.source))"
+                    }
+                    let text = pairs.joined(separator: " \(letterCase.keyword("AND")) ")
+                    add(CompletionItem(kind: .snippet, label: text, insertText: text,
+                                       detail: condition.confidence >= 100 ? "foreign key" : "relationship",
+                                       relevance: CompletionRelevance.wholeClause + condition.confidence))
                 }
-                let text = pairs.joined(separator: " \(letterCase.keyword("AND")) ")
-                add(CompletionItem(kind: .snippet, label: text, insertText: text,
-                                   detail: condition.confidence >= 100 ? "foreign key" : "relationship",
-                                   relevance: CompletionRelevance.wholeClause + condition.confidence))
             }
         }
     }

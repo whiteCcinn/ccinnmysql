@@ -32,8 +32,9 @@ struct ScopeColumn: Sendable, Equatable {
     func renamed(_ name: String) -> ScopeColumn { ScopeColumn(name: name, origin: origin, info: info) }
 }
 
-/// The columns of one source, each name once, found by name.
-struct ScopeColumns: Sendable {
+/// The columns of one source, each name once, found by name. Immutable; the sources that are one table, derived table or
+/// common table share one, however often the statement reads it.
+final class ScopeColumns: Sendable {
     static let none = ScopeColumns([])
 
     let list: [ScopeColumn]
@@ -95,12 +96,34 @@ struct CompletionScope {
     static let maxDepth = 64
     /// As many columns as MySQL lets a table have; `*` of more stops there.
     static let maxColumns = 4_096
+    /// As many columns as the plain names of one block are looked for in.
+    private static let maxPlainNames = 20_000
+
+    private struct SourceKey: Hashable {
+        let block: Int
+        let range: Range<Int>
+    }
+
+    /// The columns of a block's sources by name, each the first source's that has it.
+    private struct PlainNames {
+        var columns: [String: ScopeColumn] = [:]
+        /// Where they are from: kept, so that no other set takes the place of one that counted.
+        var sets: [ScopeColumns] = []
+    }
 
     private var resolved: [Int: [ScopeColumn]] = [:]
     private var resolving: Set<Int> = []
     private var tables: [TableKey: ScopeColumns] = [:]
-    /// Per block, the common tables a name in it may refer to, by lower-cased name.
-    private var commonTables: [Int: [String: SQLOutline.CommonTable]] = [:]
+    /// Per body of a derived or common table, its columns.
+    private var bodies: [Int: ScopeColumns] = [:]
+    /// Per source with names of its own (`AS d (a, b)`), its columns.
+    private var renamedSources: [SourceKey: ScopeColumns] = [:]
+    /// Per block, what its plain names mean.
+    private var plainNames: [Int: PlainNames] = [:]
+    /// Per block, its sources by what qualifies their columns (lower-cased).
+    private var qualifiedSources: [Int: [String: [SQLOutline.Source]]] = [:]
+    /// Per block with a WITH, what that defines.
+    private var definitions: [Int: Definitions] = [:]
     private var reported: Set<TableKey> = []
 
     init(outline: SQLOutline, schema: SchemaSnapshot) {
@@ -120,22 +143,24 @@ struct CompletionScope {
         return first
     }
 
-    /// The block's own sources and those of the enclosing blocks it may refer to, innermost first. `limit` leaves out the
-    /// block's own sources that end after it (`ON` sees the tables before it).
-    mutating func visibleSources(of index: Int, before limit: Int? = nil) -> [ScopeSource] {
+    /// The block's own sources and those of the enclosing blocks it may refer to, innermost first. `isVisible` leaves out
+    /// own ones (a join's condition sees the tables it joins).
+    mutating func visibleSources(of index: Int, where isVisible: (SQLOutline.Source) -> Bool = { _ in true }) -> [ScopeSource] {
         var result: [ScopeSource] = []
         for visible in visibleBlocks(of: index) {
-            let limit = visible.level == 0 ? limit : visible.limit
-            result += sources(of: visible.block, level: visible.level, before: limit)
+            let limit = visible.limit
+            result += sources(of: visible.block, level: visible.level) { (source: SQLOutline.Source) -> Bool in
+                visible.level == 0 ? isVisible(source) : limit.map { source.range.upperBound <= $0 } ?? true
+            }
         }
         return result
     }
 
     /// The same without resolving their columns: what a qualifier may name.
-    func visibleOutlineSources(of index: Int, before limit: Int? = nil) -> [(block: Int, level: Int, source: SQLOutline.Source)] {
+    func visibleOutlineSources(of index: Int) -> [(block: Int, level: Int, source: SQLOutline.Source)] {
         var result: [(block: Int, level: Int, source: SQLOutline.Source)] = []
         for visible in visibleBlocks(of: index) {
-            let limit = visible.level == 0 ? limit : visible.limit
+            let limit = visible.limit
             for source in block(visible.block)?.sources ?? [] where limit.map({ source.range.upperBound <= $0 }) ?? true {
                 result.append((visible.block, visible.level, source))
             }
@@ -183,20 +208,52 @@ struct CompletionScope {
         return result
     }
 
+    /// The definitions of one WITH by lower-cased name, in their order.
+    private struct Definitions {
+        var positions: [String: [Int]] = [:]
+        /// The position of the definition a block is the body of.
+        var positionOfBody: [Int: Int] = [:]
+    }
+
+    /// The common table a name means in `index`: the innermost WITH that defines it and can be seen from there.
     private mutating func commonTable(named name: String, in index: Int) -> SQLOutline.CommonTable? {
-        if let known = commonTables[index] { return known[name.lowercased()] }
-        let visible = visibleCommonTables(in: index).map { ($0.name.lowercased(), $0) }
-        let byName = Dictionary(visible, uniquingKeysWith: { innermost, _ in innermost })
-        commonTables[index] = byName
-        return byName[name.lowercased()]
+        let name = name.lowercased()
+        var current = index
+        var body: Int?
+        for _ in 0...Self.maxDepth {
+            let owner = firstBranch(of: current)
+            guard let block = block(owner) else { return nil }
+            if !block.commonTables.isEmpty {
+                let definitions = definitions(of: block, owner)
+                let own = body.flatMap { definitions.positionOfBody[$0] }
+                // Inside a definition: those before it, and itself when recursive.
+                let end = own.map { block.commonTables[$0].isRecursive ? $0 + 1 : $0 } ?? block.commonTables.count
+                if let position = definitions.positions[name]?.first, position < end { return block.commonTables[position] }
+            }
+            body = block.nesting == .commonTable ? owner : nil
+            guard let parent = block.parent, parent < current else { return nil }
+            current = parent
+        }
+        return nil
+    }
+
+    private mutating func definitions(of block: SQLOutline.Block, _ owner: Int) -> Definitions {
+        if let known = definitions[owner] { return known }
+        var result = Definitions()
+        for (position, table) in block.commonTables.enumerated() {
+            result.positions[table.name.lowercased(), default: []].append(position)
+            if let body = table.body { result.positionOfBody[body] = position }
+        }
+        definitions[owner] = result
+        return result
     }
 
     // MARK: Columns
 
-    mutating func sources(of index: Int, level: Int = 0, before limit: Int? = nil) -> [ScopeSource] {
+    mutating func sources(of index: Int, level: Int = 0, where isIncluded: (SQLOutline.Source) -> Bool = { _ in true }) -> [ScopeSource] {
         guard let block = block(index) else { return [] }
         var result: [ScopeSource] = []
-        for source in block.sources where limit.map({ source.range.upperBound <= $0 }) ?? true {
+        for source in block.sources where isIncluded(source) {
             result.append(resolve(source, in: index, level: level))
         }
         return result
@@ -225,22 +282,39 @@ struct CompletionScope {
     }
 
     private mutating func columns(of source: SQLOutline.Source, in index: Int, reportsMissing: Bool) -> ScopeColumns? {
-        let columns: ScopeColumns?
+        guard let names = source.columnAliases else { return ownColumns(of: source, in: index, reportsMissing: reportsMissing) }
+        let key = SourceKey(block: index, range: source.range)
+        if let columns = renamedSources[key] { return columns }
+        let own = ownColumns(of: source, in: index, reportsMissing: reportsMissing)
+        let columns = ScopeColumns(Self.renamed(own?.list ?? [], names))
+        // A table whose columns have yet to load may lend its types later in this request, but not its names.
+        renamedSources[key] = columns
+        return columns
+    }
+
+    /// The columns under the names the source gives them itself.
+    private mutating func ownColumns(of source: SQLOutline.Source, in index: Int, reportsMissing: Bool) -> ScopeColumns? {
         switch source.kind {
         case let .function(_, names):
-            columns = ScopeColumns(names.map { ScopeColumn(name: $0) })
+            return ScopeColumns(names.map { ScopeColumn(name: $0) })
         case let .derived(block):
-            columns = block.map { ScopeColumns(outputColumns(of: firstBranch(of: $0))) } ?? ScopeColumns.none
+            return block.map { columns(ofBody: firstBranch(of: $0), renamed: nil) } ?? ScopeColumns.none
         case let .table(path):
-            if path.count == 1, let common = commonTable(named: path[0], in: index) {
-                let outputs = common.body.map { outputColumns(of: firstBranch(of: $0)) } ?? []
-                columns = ScopeColumns(Self.renamed(outputs, common.columns))
-            } else {
-                columns = self.columns(ofBaseTable: path, reportsMissing: reportsMissing)
+            guard path.count == 1, let common = commonTable(named: path[0], in: index) else {
+                return columns(ofBaseTable: path, reportsMissing: reportsMissing)
             }
+            guard let body = common.body else { return ScopeColumns(Self.renamed([], common.columns)) }
+            return columns(ofBody: firstBranch(of: body), renamed: common.columns)
         }
-        guard let names = source.columnAliases else { return columns }
-        return ScopeColumns(Self.renamed(columns?.list ?? [], names))
+    }
+
+    /// The columns a query returns as a table; `names` are always the same ones for a body.
+    private mutating func columns(ofBody body: Int, renamed names: [String]?) -> ScopeColumns {
+        if let columns = bodies[body] { return columns }
+        let columns = ScopeColumns(Self.renamed(outputColumns(of: body), names))
+        // Not while the body is being resolved itself (a recursive table): it has no columns yet.
+        if resolved[body] != nil { bodies[body] = columns }
+        return columns
     }
 
     /// `AS t (a, b)`: the names by position.
@@ -270,17 +344,20 @@ struct CompletionScope {
         if let columns = resolved[index] { return columns }
         guard let block = block(index), resolving.count < Self.maxDepth, resolving.insert(index).inserted else { return [] }
         var columns: [ScopeColumn] = []
+        /// What `*` stands for, however often it is written.
+        var everything: [ScopeColumn]?
         for output in block.outputs {
             guard columns.count < Self.maxColumns else { break }
             switch output.value {
             case let .star(qualifier):
-                var budget = Self.maxColumns
-                for source in block.sources where qualifier.isEmpty || Self.names(source, qualifier) {
-                    let list = self.columns(of: source, in: index, reportsMissing: true)?.list ?? []
-                    guard budget > 0 else { break }
-                    columns += list.prefix(budget)
-                    budget -= list.count
+                let star: [ScopeColumn]
+                if qualifier.isEmpty {
+                    star = everything ?? expanded(block.sources, in: index)
+                    everything = star
+                } else {
+                    star = expanded(sourcesNamed(qualifier, in: block, index), in: index)
                 }
+                columns += star.prefix(Self.maxColumns - columns.count)
             case let .column(path):
                 columns.append(column(path, in: block, index).renamed(output.name ?? ""))
             case .expression:
@@ -292,14 +369,52 @@ struct CompletionScope {
         return columns
     }
 
+    /// The columns of `sources` one after the other, as many as a table can have.
+    private mutating func expanded(_ sources: [SQLOutline.Source], in index: Int) -> [ScopeColumn] {
+        var columns: [ScopeColumn] = []
+        for source in sources where columns.count < Self.maxColumns {
+            let list = self.columns(of: source, in: index, reportsMissing: true)?.list ?? []
+            columns += list.prefix(Self.maxColumns - columns.count)
+        }
+        return columns
+    }
+
     /// What `path` names among the sources of a block, when that is known; looks only where the schema has loaded.
     private mutating func column(_ path: [String], in block: SQLOutline.Block, _ index: Int) -> ScopeColumn {
         let name = path.last ?? ""
         let qualifier = Array(path.dropLast())
-        for source in block.sources where qualifier.isEmpty || Self.names(source, qualifier) {
+        if qualifier.isEmpty { return plainNames(of: block, index).columns[name.lowercased()] ?? ScopeColumn(name: name) }
+        for source in sourcesNamed(qualifier, in: block, index) {
             if let column = columns(of: source, in: index, reportsMissing: false)?.column(named: name) { return column }
         }
         return ScopeColumn(name: name)
+    }
+
+    private mutating func sourcesNamed(_ qualifier: [String], in block: SQLOutline.Block, _ index: Int) -> [SQLOutline.Source] {
+        let byQualifier: [String: [SQLOutline.Source]]
+        if let known = qualifiedSources[index] {
+            byQualifier = known
+        } else {
+            byQualifier = Dictionary(grouping: block.sources) { $0.qualifier?.lowercased() ?? "" }
+            qualifiedSources[index] = byQualifier
+        }
+        guard let name = qualifier.last?.lowercased() else { return [] }
+        return (byQualifier[name] ?? []).filter { Self.names($0, qualifier) }
+    }
+
+    /// Prepared once per block; sources that share their columns count once.
+    private mutating func plainNames(of block: SQLOutline.Block, _ index: Int) -> PlainNames {
+        if let names = plainNames[index] { return names }
+        var names = PlainNames()
+        var seen = Set<ObjectIdentifier>()
+        for source in block.sources {
+            guard let columns = columns(of: source, in: index, reportsMissing: false), seen.insert(ObjectIdentifier(columns)).inserted else { continue }
+            guard names.columns.count + columns.list.count <= Self.maxPlainNames else { break }
+            names.sets.append(columns)
+            for column in columns.list where names.columns[column.key] == nil { names.columns[column.key] = column }
+        }
+        plainNames[index] = names
+        return names
     }
 
     /// `qualifier` (`o`, `shop.orders`) names `source`.
