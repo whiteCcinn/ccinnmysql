@@ -15,6 +15,10 @@ struct ExpressionContext {
     /// The column whose values are written here (`IN (…)`, `SET a = …`).
     var comparedWith: [String]?
     var isEquality = false
+    /// The columns of the row that the operand, a row too, is compared with; `nil` where none stands.
+    var comparedRow: [[String]?] = []
+    /// The same for a list whose items are compared with one column each.
+    var itemColumns: [[String]?] = []
     /// The expression is an item of the list in `SyntaxReader.listed`.
     var isListItem = false
     /// Sorts the rows of a set operation, whose names are those of its first branch.
@@ -28,6 +32,10 @@ struct ExpressionContext {
 struct ExpressionSummary {
     /// The name the whole expression is.
     var path: [String]?
+    /// The column the whole expression is, parentheses aside.
+    var column: [String]?
+    /// It is, or ends with, a finished condition.
+    var isPredicate = false
     /// `*` or `t.*`.
     var star: [String]?
     var isEmpty = true
@@ -61,6 +69,12 @@ struct ExpressionState {
     var sideOperands = 0
     /// The last operand, when it is a column.
     var column: [String]?
+    /// The last operand's columns, when it is a row.
+    var row: [[String]?] = []
+    /// The row on the other side of the comparison.
+    var comparedRow: [[String]?]
+    /// AND, OR, … stand in the expression.
+    var isLogical = false
     /// The block of the last operand, when it is a subquery.
     var subquery: Int?
     /// The last operand, when it is a call.
@@ -78,16 +92,21 @@ struct ExpressionState {
         startsItem = context.startsItem
         comparedWith = context.comparedWith
         isEquality = context.isEquality
+        comparedRow = context.comparedRow
     }
 
     /// An operand has been read.
-    mutating func finishOperand(column path: [String]? = nil, subquery block: Int? = nil, call name: String? = nil, isString: Bool = false) {
+    mutating func finishOperand(column path: [String]? = nil, row columns: [[String]?] = [], subquery block: Int? = nil, call name: String? = nil,
+                                isString: Bool = false) {
         expectsOperand = false
         isAtStart = false
         startsItem = false
         summary.isEmpty = false
         sideOperands += 1
         column = sideOperands == 1 ? path : nil
+        row = sideOperands == 1 ? columns : []
+        comparedRow = []
+        summary.column = column
         subquery = block
         call = name
         endsWithString = isString
@@ -97,11 +116,14 @@ struct ExpressionState {
 
     /// An operator has been read: the other side of a comparison with `column`, or more of the same side.
     mutating func expectOperand(comparedWith path: [String]? = nil, isEquality equality: Bool = false, isComparison: Bool = false) {
+        comparedRow = isComparison ? row : []
+        row = []
+        summary.column = nil
         expectsOperand = true
         isAtStart = false
         startsItem = false
         comparedWith = path
-        isEquality = path != nil && equality
+        isEquality = equality && (path != nil || !comparedRow.isEmpty)
         allowsQuantifier = false
         summary.path = nil
         summary.star = nil
@@ -151,6 +173,7 @@ extension SyntaxReader {
             if !goesOn { break }
         }
         state.summary.hasAggregate = aggregates > aggregatesBefore
+        state.summary.isPredicate = state.isCompared || state.isLogical
         return state.summary
     }
 
@@ -188,7 +211,7 @@ extension SyntaxReader {
         }
         var operand = CompletionPosition.Operand(clause: context.clause, startsItem: state.startsItem)
         operand.comparedWith = state.comparedWith
-        operand.isEquality = state.isEquality
+        operand.isEquality = state.isEquality && state.comparedWith != nil
         operand.call = context.call
         operand.ordersSetOperation = context.sortsSetOperation
         if context.isListItem { operand.listed = listed }
@@ -438,6 +461,7 @@ extension SyntaxReader {
             state.expectOperand(comparedWith: state.column, isComparison: true)
             state.allowsQuantifier = true
         case "&&", "||":
+            state.isLogical = true
             state.expectPredicate()
         case "?", "}":
             break
@@ -496,6 +520,7 @@ extension SyntaxReader {
         switch current {
         case "AND", "OR", "XOR":
             next()
+            state.isLogical = true
             state.expectPredicate()
         case "IS":
             next()
@@ -584,19 +609,20 @@ extension SyntaxReader {
             state.expectOperand()
             return true
         }
-        readValues(comparedWith: state.column, context)
+        readValues(of: state, context)
         state.finishOperand()
         state.isCompared = true
         return true
     }
 
-    /// The parentheses of IN: a query, or values of the column tested.
-    private mutating func readValues(comparedWith column: [String]?, _ context: ExpressionContext) {
+    /// The parentheses of IN: a query, or values of the column tested, or rows of those of the row tested.
+    private mutating func readValues(of state: ExpressionState, _ context: ExpressionContext) {
         var values = ExpressionContext(clause: context.clause, block: context.block)
         values.openers = CompletionKeywords.queryStarters
         values.startsItem = false
-        values.comparedWith = column
-        values.isEquality = column != nil
+        values.comparedWith = state.column
+        values.comparedRow = state.row
+        values.isEquality = state.column != nil || !state.row.isEmpty
         readParentheses { (reader: inout SyntaxReader) -> Void in reader.readQueryOrList(values) }
     }
 
@@ -611,13 +637,15 @@ extension SyntaxReader {
         inner.isJoinCondition = context.isJoinCondition && state.isAtStart
         inner.comparedWith = state.comparedWith
         inner.isEquality = state.isEquality
+        inner.comparedRow = []
+        inner.itemColumns = state.comparedRow
         inner.isListItem = false
-        var subquery: Int?
-        readParentheses { (reader: inout SyntaxReader) -> Void in subquery = reader.readQueryOrList(inner) }
-        let comparesPredicate = state.startsItem
-        state.finishOperand(subquery: subquery)
-        // `(a = 1) |`: the predicate may be complete already.
-        if comparesPredicate, subquery == nil { state.isCompared = true }
+        var content = ParenthesesContent()
+        readParentheses { (reader: inout SyntaxReader) -> Void in content = reader.readQueryOrList(inner) }
+        let isRow = content.columns.count > 1
+        state.finishOperand(column: isRow ? nil : content.columns.first ?? nil, row: isRow ? content.columns : [], subquery: content.subquery)
+        // `(a = 1) |`: the predicate is complete already.
+        if content.isPredicate { state.isCompared = true }
     }
 
     /// `( SELECT … )` where only a query can stand.
@@ -630,21 +658,38 @@ extension SyntaxReader {
         }
     }
 
-    /// The content of parentheses in an expression: a query, whose block is returned, or expressions.
+    /// What stands between parentheses in an expression.
+    struct ParenthesesContent {
+        /// The block of the query it is.
+        var subquery: Int?
+        /// The column each item of a list is, if it is one.
+        var columns: [[String]?] = []
+        var isPredicate = false
+    }
+
+    /// The content of parentheses in an expression: a query, or expressions.
     @discardableResult
-    mutating func readQueryOrList(_ context: ExpressionContext) -> Int? {
+    mutating func readQueryOrList(_ context: ExpressionContext) -> ParenthesesContent {
+        var content = ParenthesesContent()
         if startsQuery(in: context) {
             let block = openBlock(.select, nesting: .subquery, parent: context.block)
             readQuery(block)
             closeBlock(block)
-            return block
+            content.subquery = block
+            return content
         }
         var items = context
         while true {
-            readExpression(items)
+            if !context.itemColumns.isEmpty {
+                let place = content.columns.count
+                items.comparedWith = context.itemColumns.indices.contains(place) ? context.itemColumns[place] : nil
+            }
+            let summary = readExpression(items)
+            content.columns.append(summary.column)
+            content.isPredicate = content.isPredicate || summary.isPredicate
             items.openers = []
             if accept(",") { continue }
-            if atEnd || word == ")" || endsParentheses { return nil }
+            if atEnd || word == ")" || endsParentheses { return content }
             readAnything(context.block)
         }
     }

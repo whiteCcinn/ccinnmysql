@@ -89,6 +89,34 @@ struct CompletionPositionTests {
         """)
     }
 
+    /// Parentheses around a column change nothing; in rows, the columns at the same place are compared.
+    @Test func comparedColumnsInParentheses() {
+        Self.check("""
+        SELECT * FROM t WHERE (o.status) = | => operand(where) cmp=o.status eq
+        SELECT * FROM t WHERE ((o.status)) <> | => operand(where) cmp=o.status eq
+        SELECT * FROM t WHERE (a) IN (| => operand(where) cmp=a eq
+        SELECT * FROM t WHERE (a) LIKE | => operand(where) cmp=a
+        SELECT * FROM t WHERE (a + 1) = | => operand(where)
+        SELECT * FROM t WHERE (a, b) = | => operand(where)
+        SELECT * FROM t WHERE (o.status, o.id) = (| => operand(where) cmp=o.status eq
+        SELECT * FROM t WHERE (o.status, o.id) = (1, | => operand(where) cmp=o.id eq
+        SELECT * FROM t WHERE (o.status, o.id) < (1, | => operand(where) cmp=o.id
+        SELECT * FROM t WHERE (a, b + 1, c) = (1, | => operand(where)
+        SELECT * FROM t WHERE (a, b + 1, c) = (1, 2, | => operand(where) cmp=c eq
+        SELECT * FROM t WHERE (a, b) = (1, 2, | => operand(where)
+        SELECT * FROM t WHERE ROW(a, b) = ROW(1, | => operand(where) cmp=b eq
+        SELECT * FROM t WHERE (o.status, o.id) IN (| => operand(where)
+        SELECT * FROM t WHERE (o.status, o.id) IN ((| => operand(where) cmp=o.status eq
+        SELECT * FROM t WHERE (o.status, o.id) IN ((1, | => operand(where) cmp=o.id eq
+        SELECT * FROM t WHERE (o.status, o.id) IN ((1, 2), (3, | => operand(where) cmp=o.id eq
+        SELECT * FROM t WHERE (a, b) IN ((1, 2)) AND c = (| => operand(where) cmp=c eq
+        SELECT * FROM t WHERE (a) | => keywords ; ^IN
+        SELECT * FROM t WHERE (a = 1) | => keywords ; ^AND
+        SELECT * FROM t WHERE (a + b) | => keywords ; ^IN
+        SELECT * FROM t WHERE (a IS NULL OR b) | => keywords ; ^AND
+        """)
+    }
+
     @Test func caseExpressions() {
         Self.check("""
         SELECT CASE | => operand(select) ; ^WHEN
