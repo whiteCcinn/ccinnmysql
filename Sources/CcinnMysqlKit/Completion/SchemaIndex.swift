@@ -15,7 +15,7 @@ public final class SchemaIndex: Sendable {
     let functions: CompletionSegment
     private let positionByName: [String: Int]
     private let relationByName: [String: Int]
-    private let directory = OSAllocatedUnfairLock<PreparedColumns?>(initialState: nil)
+    private let prepared = OSAllocatedUnfairLock(initialState: PreparedColumns())
 
     public init(database: String, objects: [SchemaSnapshot.ObjectEntry]) {
         self.database = database
@@ -42,20 +42,73 @@ public final class SchemaIndex: Sendable {
         relationByName[name.lowercased()].map { objects[$0] }
     }
 
+    /// Prepares the columns of this database's tables among `columnsByTable`. For the load that brings them, off the main
+    /// actor, before it publishes them (and for a new index, the columns already cached): 2,000 tables take some 10 ms,
+    /// which the first list that names no table would pay instead. It saves time only; lists are the same without it.
+    public func prepareColumns(_ columnsByTable: [TableKey: [ColumnInfo]]) {
+        let known = prepared.withLock { $0.entries }
+        let database = database.lowercased()
+        var fresh: [String: ColumnDirectory.Entry] = [:]
+        for (key, columns) in columnsByTable where key.database == database {
+            if let entry = known[key.table], entry.source == columns { continue }
+            fresh[key.table] = entry(key.table, columns)
+        }
+        guard !fresh.isEmpty else { return }
+        let added = fresh
+        prepared.withLock { $0.entries.merge(added) { _, new in new } }
+    }
+
     /// The columns of this database's tables among `columnsByTable`, prepared again only for tables whose columns
-    /// changed since the last call.
+    /// changed since they were prepared last.
     func columnDirectory(_ columnsByTable: [TableKey: [ColumnInfo]]) -> ColumnDirectory {
-        let prepared = directory.withLock { $0 }
+        let state = prepared.withLock { $0 }
         // The snapshots of one load share their storage, so comparing them costs nothing.
-        if let prepared, prepared.columns == columnsByTable { return prepared.directory }
-        let fresh = ColumnDirectory(columnsByTable, of: self, reusing: prepared?.directory)
-        directory.withLock { $0 = PreparedColumns(columns: columnsByTable, directory: fresh) }
-        return fresh
+        if let last = state.last, last.columns == columnsByTable { return last.directory }
+        let database = database.lowercased()
+        var entries: [ColumnDirectory.Entry] = []
+        var fresh: [String: ColumnDirectory.Entry] = [:]
+        for (key, columns) in columnsByTable where key.database == database {
+            if let entry = state.entries[key.table], entry.source == columns {
+                entries.append(entry)
+            } else if let entry = entry(key.table, columns) {
+                entries.append(entry)
+                fresh[key.table] = entry
+            }
+        }
+        let directory = ColumnDirectory(entries)
+        let added = fresh
+        prepared.withLock { state in
+            state.entries.merge(added) { _, new in new }
+            state.last = (columnsByTable, directory)
+        }
+        return directory
+    }
+
+    /// The prepared columns of a table, for tests.
+    func preparedColumns(ofLowercased table: String) -> CompletionSegment? {
+        prepared.withLock { $0.entries[table]?.columns }
+    }
+
+    /// `nil` for a table the object list does not have.
+    private func entry(_ table: String, _ columns: [ColumnInfo]) -> ColumnDirectory.Entry? {
+        let name: String
+        let rank: Int
+        if let position = tables.index(ofLowercased: table) {
+            (name, rank) = (tables.items[position].label, position)
+        } else if let position = views.index(ofLowercased: table) {
+            (name, rank) = (views.items[position].label, tables.items.count + position)
+        } else {
+            return nil
+        }
+        let items = columns.map { CompletionItem(column: $0.name, info: $0, source: name) }
+        return ColumnDirectory.Entry(table: name, rank: rank, source: columns, columns: CompletionSegment(ordered: items))
     }
 
     private struct PreparedColumns: Sendable {
-        let columns: [TableKey: [ColumnInfo]]
-        let directory: ColumnDirectory
+        /// By lower-cased table; at most one per table of the list, so never more than that.
+        var entries: [String: ColumnDirectory.Entry] = [:]
+        /// The answer of the last request.
+        var last: (columns: [TableKey: [ColumnInfo]], directory: ColumnDirectory)?
     }
 }
 
@@ -67,35 +120,21 @@ final class ColumnDirectory: Sendable {
     struct Entry: Sendable {
         /// As the database spells it.
         let table: String
+        /// Tables before views, each in natural order.
+        let rank: Int
         let source: [ColumnInfo]
         /// In table order; found by name.
         let columns: CompletionSegment
     }
 
-    /// In natural order of the tables.
+    /// By rank.
     let entries: [Entry]
 
-    init(_ columnsByTable: [TableKey: [ColumnInfo]], of index: SchemaIndex, reusing previous: ColumnDirectory?) {
-        let database = index.database.lowercased()
-        var tables: [(name: String, sortKey: [UInt8], columns: [ColumnInfo])] = []
-        for (key, columns) in columnsByTable where key.database == database {
-            guard let name = index.relation(named: key.table)?.name else { continue }
-            tables.append((name, Array(key.table.utf8), columns))
-        }
-        tables.sort { CompletionRanking.naturalCompare($0.sortKey, $1.sortKey) < 0 }
-        let known = Dictionary((previous?.entries ?? []).map { ($0.table, $0) }, uniquingKeysWith: { first, _ in first })
-        var entries: [Entry] = []
+    init(_ unordered: [Entry]) {
         var total = 0
-        for table in tables {
-            total += table.columns.count
-            guard total <= Self.maxColumns else { break }
-            if let entry = known[table.name], entry.source == table.columns {
-                entries.append(entry)
-                continue
-            }
-            let items = table.columns.map { CompletionItem(column: $0.name, info: $0, source: table.name) }
-            entries.append(Entry(table: table.name, source: table.columns, columns: CompletionSegment(ordered: items)))
-        }
-        self.entries = entries
+        entries = Array(unordered.sorted { $0.rank < $1.rank }.prefix { (entry: Entry) -> Bool in
+            total += entry.source.count
+            return total <= Self.maxColumns
+        })
     }
 }
