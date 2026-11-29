@@ -250,8 +250,9 @@ extension CandidateCollector {
         let takesWindows: Bool
         switch clause {
         case .select, .orderBy: (takesAggregates, takesWindows) = (true, true)
-        case .having, .window, .returning, .other: (takesAggregates, takesWindows) = (true, false)
-        case .from, .on, .using, .where, .groupBy, .limit, .set, .values, .call: (takesAggregates, takesWindows) = (false, false)
+        case .having, .window, .returning: (takesAggregates, takesWindows) = (true, false)
+        // `SET @x = |`, `IF |`, `CHECK (|`: no rows there.
+        case .from, .on, .using, .where, .groupBy, .limit, .set, .values, .call, .other: (takesAggregates, takesWindows) = (false, false)
         }
         if takesAggregates || context.isWidened {
             add(FunctionItems.aggregates, relevance: CompletionRelevance.aggregate, isExtra: !takesAggregates, finish: functionFinish)

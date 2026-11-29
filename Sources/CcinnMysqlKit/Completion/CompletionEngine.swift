@@ -69,10 +69,12 @@ public enum CompletionEngine {
     /// The answer for the text as `lexer` reads it; `openQuote` opens a name there without closing it.
     private static func answer(_ request: CompletionRequest, _ lexer: SQLLexer, _ allTokens: [SQLToken], _ cursor: Int, openQuote: Int?,
                                refused: Set<CompletionNames.Question>, _ schema: SchemaSnapshot, _ options: CompletionOptions, _ limit: Int) -> CompletionResult {
-        let tokens = statementTokens(around: cursor, allTokens, lexer)
+        let tokens = Array(SQLOutline.statementTokens(allTokens, around: cursor, lexer: lexer))
         guard !isInsideText(cursor, tokens, lexer), var name = nameAtCursor(tokens: tokens, cursor: cursor, lexer: lexer) else {
             return .empty(at: cursor)
         }
+        // The word as it has been read: without a quote that is still open.
+        let typedName = name.replacementRange
         // A name with quotes of its own is another one.
         let isOpen = !name.isQuoted && openQuote.map { name.replacementRange.lowerBound == $0 + 1 } ?? false
         if isOpen {
@@ -81,7 +83,7 @@ public enum CompletionEngine {
             name.isNumber = false
         }
         let significant = tokens.filter { $0.kind != .comment }
-        let outline = SQLOutline.parse(tokens: significant, lexer: lexer)
+        let outline = SQLOutline.parse(tokens: significant, lexer: lexer, typedName: typedName)
         let position = CompletionPosition.locate(tokens: significant, lexer: lexer, cursor: name.replacementRange.lowerBound, outline: outline)
         let context = CompletionContext(schema: schema, options: options, invocation: request.invocation, lexer: lexer, tokens: significant,
                                         outline: outline, position: position, replacementRange: name.replacementRange, isQuoted: name.isQuoted)
@@ -97,14 +99,6 @@ public enum CompletionEngine {
                                 missingColumns: candidates.missingColumns, missingDatabases: candidates.missingDatabases,
                                 autoOpen: candidates.autoOpen, isQuoted: name.isQuoted, allowsNumericName: allowsNumericName, pool: pool,
                                 mode: options.lexingMode, refused: refused)
-    }
-
-    /// The tokens of the statement the cursor is in, without its `;`.
-    private static func statementTokens(around cursor: Int, _ tokens: [SQLToken], _ lexer: SQLLexer) -> [SQLToken] {
-        func isSemicolon(_ token: SQLToken) -> Bool { token.kind == .punctuation && lexer.units[token.range.lowerBound] == 0x3B }
-        let start = tokens.last { isSemicolon($0) && $0.range.upperBound <= cursor }?.range.upperBound ?? 0
-        let end = tokens.first { isSemicolon($0) && $0.range.lowerBound >= cursor }?.range.lowerBound ?? lexer.units.count
-        return tokens.filter { $0.range.lowerBound >= start && $0.range.upperBound <= end }
     }
 
     /// Nothing is completed inside strings and comments.

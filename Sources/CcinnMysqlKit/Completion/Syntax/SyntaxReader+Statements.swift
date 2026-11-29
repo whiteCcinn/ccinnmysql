@@ -5,7 +5,8 @@ extension SyntaxReader {
     /// Reads one statement. What encloses others (BEGIN, a trigger's header, SET STATEMENT … FOR) ends before them:
     /// `readStatements` reads each in turn, so statements never nest in the reader.
     mutating func readStatement(_ block: Int) {
-        offer(.statementStart, CompletionKeywords.statementStarters)
+        if atEnd { offer(.statementStart, starters()) }
+        if word != "BEGIN", word != "DECLARE" { takesDeclarations = false }
         let explains: Bool = word == "EXPLAIN" || word == "DESCRIBE" || word == "DESC"
         if explains, !readExplain(block) { return }
         if word == "WITH" {
@@ -133,7 +134,9 @@ extension SyntaxReader {
     private mutating func readMaintenance(_ block: Int) {
         let verb = word
         next()
-        offer(.keywords, CompletionKeywords.maintenanceTargets.texts + (verb == "ANALYZE" ? CompletionKeywords.explained : []))
+        // CHECK and CHECKSUM change nothing the binary log would hold.
+        let targets: [String] = verb.hasPrefix("CHECK") ? ["TABLE"] : CompletionKeywords.maintenanceTargets.texts
+        offer(.keywords, targets + (verb == "ANALYZE" ? CompletionKeywords.explained : []))
         if acceptPhrase(CompletionKeywords.maintenanceTargets) != nil {
             readTableList(block, role: .target, followers: CompletionKeywords.afterMaintained[verb] ?? [])
             if accept("UPDATE") || accept("DROP") { readHistogram(block) }
@@ -183,9 +186,9 @@ extension SyntaxReader {
     private mutating func readFlush(_ block: Int) {
         next()
         offer(.keywords, CompletionKeywords.flushTargets.texts)
-        while word == "LOCAL" || word == "NO_WRITE_TO_BINLOG" {
+        if word == "LOCAL" || word == "NO_WRITE_TO_BINLOG" {
             next()
-            offer(.keywords, CompletionKeywords.flushTargets.texts)
+            offer(.keywords, CompletionKeywords.flushTargets.texts.filter { $0 != "LOCAL" && $0 != "NO_WRITE_TO_BINLOG" })
         }
         switch acceptPhrase(CompletionKeywords.flushTargets) {
         case "TABLES", "TABLE":
@@ -205,25 +208,37 @@ extension SyntaxReader {
         let isGrant = word == "GRANT"
         next()
         offer(.keywords, CompletionKeywords.privileges.texts)
-        while !atEnd, word != "ON", word != "TO", word != ";" {
+        let to: String = isGrant ? "TO" : "FROM"
+        var isEverything = false
+        while !atEnd, word != "ON", word != "TO", word != "FROM", word != ";" {
             if accept(",") {
-                offer(.keywords, CompletionKeywords.privileges.texts)
+                // `REVOKE ALL PRIVILEGES, GRANT OPTION FROM …` is the one list that goes on from ALL.
+                offer(.keywords, isEverything ? isGrant ? [] : ["GRANT OPTION"] : CompletionKeywords.listedPrivileges)
             } else {
-                if acceptPhrase(CompletionKeywords.privileges) == nil, !atEnd { skipAnything() }
-                offer(.keywords, isGrant ? ["ON", "TO"] : ["ON", "FROM"])
+                let privilege = acceptPhrase(CompletionKeywords.privileges)
+                if privilege == nil, !atEnd { skipAnything() }
+                // What is no privilege is a role.
+                let objects: [String] = isEverything ? [to] : privilege?.hasPrefix("ALL") == true ? ["ON"] : ["ON", to]
+                offer(.keywords, objects)
+                isEverything = isEverything || privilege?.hasPrefix("ALL") == true
+                // The columns.
+                skipParentheses()
+                offer(.keywords, objects)
             }
         }
-        let followers = isGrant ? CompletionKeywords.afterGrantObject : CompletionKeywords.afterRevokeObject
+        let grantsRoles = word != "ON"
         if accept("ON") {
             readGrantObject(block)
-            offer(.keywords, followers)
+            offer(.keywords, [to])
         }
-        next()
+        guard accept(to) else { return skipStatement() }
         offer(.nothing)
         next()
-        while !atEnd, word != ";", isGrant ? !CompletionKeywords.grantOptions.starts.contains(word) : true { next() }
-        offer(.keywords, isGrant ? CompletionKeywords.grantOptions.texts : [])
-        _ = acceptPhrase(CompletionKeywords.grantOptions)
+        while !atEnd, word != ";", !isGrant || !CompletionKeywords.grantOptions.starts.contains(word) { next() }
+        guard isGrant else { return offer(.nothing) }
+        let options: [String] = grantsRoles ? CompletionKeywords.roleGrantOptions : CompletionKeywords.privilegeGrantOptions
+        offer(.keywords, options)
+        _ = acceptPhrase(CompletionKeywords.grantOptions, offering: { options.contains($0) })
         offer(.nothing)
         skipStatement()
     }
@@ -240,7 +255,11 @@ extension SyntaxReader {
             accept("TABLE")
             readTable(block, role: .target)
             // `db.*`, `*.*`
-            while word == "*" || word == "." { next() }
+            while word == "*" || word == "." {
+                let isDot = word == "."
+                next()
+                if isDot { offer(.nothing) }
+            }
         }
     }
 
@@ -254,7 +273,7 @@ extension SyntaxReader {
         if words.first == "CREATE" {
             readShowCreate(words.last ?? "", block)
         } else if words.last == "FROM" || words.last == "IN" {
-            readTableOfShow(block)
+            readTableOfShow(block, listsIndexes: target.hasPrefix("IND") || target.hasPrefix("KEYS"))
         } else if target == "ENGINE" {
             offer(.engine)
             next()
@@ -290,19 +309,19 @@ extension SyntaxReader {
     }
 
     /// `SHOW COLUMNS FROM |t [FROM db] [LIKE …]`.
-    private mutating func readTableOfShow(_ block: Int) {
+    private mutating func readTableOfShow(_ block: Int, listsIndexes: Bool) {
         offer(.table(.target))
         if isName { _ = readPath(of: .table(.target)) }
-        readShowFilters(block, listsObjects: true)
+        readShowFilters(block, listsObjects: true, filters: listsIndexes ? ["WHERE"] : CompletionKeywords.showFilters)
     }
 
     /// `[FROM db] [LIKE 'x' | WHERE …]`.
-    private mutating func readShowFilters(_ block: Int, listsObjects: Bool) {
-        offer(.keywords, listsObjects ? CompletionKeywords.showDatabases : CompletionKeywords.showFilters)
+    private mutating func readShowFilters(_ block: Int, listsObjects: Bool, filters: [String] = CompletionKeywords.showFilters) {
+        offer(.keywords, listsObjects ? ["FROM", "IN"] + filters : filters)
         if listsObjects, accept("FROM") || accept("IN") {
             offer(.database)
             if isName { next() }
-            offer(.keywords, CompletionKeywords.showFilters)
+            offer(.keywords, filters)
         }
         if accept("LIKE") {
             offer(.nothing)
@@ -339,7 +358,7 @@ extension SyntaxReader {
         case let scope:
             readVariables(block, hasScope: scope != nil)
             if accept("FOR") {
-                offer(.statementStart, CompletionKeywords.statementStarters)
+                offer(.statementStart, starters(afterStatement: false))
                 return
             }
         }
@@ -352,17 +371,24 @@ extension SyntaxReader {
         var hasScope = hasScope
         var context = ExpressionContext(clause: .other, block: block)
         context.startsItem = false
-        context.openers = CompletionKeywords.settingValues
         repeat {
             if !hasScope {
-                offer(.keywords, CompletionKeywords.setScopes.texts)
-                _ = acceptPhrase(CompletionKeywords.setScopes)
+                offer(.keywords, CompletionKeywords.listedSetScopes.texts)
+                let scope = acceptPhrase(CompletionKeywords.listedSetScopes)
+                if scope == "NAMES" || scope == "CHARACTER SET" || scope == "CHARSET" {
+                    readCharacterSet()
+                    offer(.nothing)
+                    continue
+                }
             }
             hasScope = false
             offer(.nothing)
+            let isUserVariable = source.isUserVariable(at: index)
             if isName { _ = readPath(of: .column) } else if source.kind(at: index) == .variable { next() }
             offer(.nothing)
             guard accept("=") || accept(":=") else { return }
+            // DEFAULT, ON and OFF are of system variables; a body's own have none of them.
+            context.openers = isUserVariable || routine != nil ? [] : CompletionKeywords.settingValues
             readExpression(context)
             if CompletionKeywords.settingWords.contains(word) { next() }
         } while accept(",")
@@ -387,75 +413,5 @@ extension SyntaxReader {
         // `WHILE … DO`: a statement follows.
         guard !startsStatement else { return }
         readExpressionList(ExpressionContext(clause: .other, block: block))
-    }
-
-    // MARK: Routine bodies
-
-    /// The statements of stored routines. What encloses others ends before them: each is read as a statement of its own.
-    private mutating func readRoutineStatement(_ block: Int) {
-        var context = ExpressionContext(clause: .other, block: block)
-        switch word {
-        case "BEGIN":
-            next()
-            offer(.statementStart, CompletionKeywords.beginTargets.texts + CompletionKeywords.statementStarters)
-            if acceptPhrase(CompletionKeywords.beginTargets) != nil { offer(.statementStart, CompletionKeywords.statementStarters) }
-        case "IF", "ELSEIF", "WHILE", "UNTIL", "CASE", "WHEN", "RETURN":
-            let ending = word == "WHILE" ? "DO" : "THEN"
-            let isCase = word == "CASE"
-            next()
-            context.followers = isCase ? ["WHEN"] : [ending]
-            readExpression(context)
-            if accept(ending) { offer(.statementStart, CompletionKeywords.statementStarters) }
-        case "THEN", "ELSE", "LOOP", "REPEAT":
-            next()
-            offer(.statementStart, CompletionKeywords.statementStarters)
-        case "END":
-            next()
-            offer(.keywords, ["IF", "CASE", "WHILE", "LOOP", "REPEAT"])
-            if ["IF", "CASE", "WHILE", "LOOP", "REPEAT"].contains(word) { next() }
-            offer(.nothing)
-        case "DECLARE": readDeclare(block)
-        case "FETCH":
-            while !atEnd, word != ";" { next() }
-            offer(.nothing)
-        default:
-            // `label:`
-            if isName, word(after: 1) == ":" {
-                next()
-                next()
-                offer(.statementStart, CompletionKeywords.statementStarters)
-            }
-        }
-    }
-
-    /// `DECLARE a, b INT DEFAULT 0`, `DECLARE c CURSOR FOR SELECT …`, `DECLARE EXIT HANDLER FOR … statement`.
-    private mutating func readDeclare(_ block: Int) {
-        next()
-        offer(.keywords, ["EXIT HANDLER FOR", "CONTINUE HANDLER FOR"])
-        if (word == "EXIT" || word == "CONTINUE"), word(after: 1) == "HANDLER" || source.isLast(index) {
-            next()
-            offer(.keywords, ["HANDLER FOR"])
-            accept("HANDLER")
-            offer(.keywords, ["FOR"])
-            accept("FOR")
-            offer(.keywords, ["NOT FOUND", "SQLEXCEPTION", "SQLWARNING", "SQLSTATE"])
-            while !atEnd, word != ";", word != "BEGIN", word != "SET", !startsStatement { next() }
-            return
-        }
-        while acceptName() != nil, accept(",") {}
-        if accept("CURSOR") {
-            offer(.keywords, ["FOR"])
-            accept("FOR")
-            offer(.keywords, ["SELECT", "WITH"])
-            if word == "WITH" || startsQueryTerm { readQuery(block) }
-            return
-        }
-        readDataType(["CURSOR FOR"] + CompletionKeywords.dataTypes)
-        offer(.keywords, ["DEFAULT"])
-        if accept("DEFAULT") {
-            var context = ExpressionContext(clause: .other, block: block)
-            context.startsItem = false
-            readExpression(context)
-        }
     }
 }
