@@ -32,13 +32,16 @@ public struct SchemaSnapshot: Sendable {
     /// Objects per database (keys lower-cased).
     public var objectsByDatabase: [String: [ObjectEntry]]
     public var columnsByTable: [TableKey: [ColumnInfo]]
+    /// How tables join, under both tables.
+    public var relationshipsByTable: [TableKey: [SchemaRelationship]]
 
     public init(currentDatabase: String? = nil, databases: [String] = [], objectsByDatabase: [String: [ObjectEntry]] = [:],
-                columnsByTable: [TableKey: [ColumnInfo]] = [:]) {
+                columnsByTable: [TableKey: [ColumnInfo]] = [:], relationshipsByTable: [TableKey: [SchemaRelationship]] = [:]) {
         self.currentDatabase = currentDatabase
         self.databases = databases
         self.objectsByDatabase = Dictionary(objectsByDatabase.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { $1 })
         self.columnsByTable = columnsByTable
+        self.relationshipsByTable = relationshipsByTable
     }
 
     public func objects(in database: String) -> [ObjectEntry]? {

@@ -45,8 +45,13 @@ public enum CompletionEngine {
     }
 
     public static func complete(text: String, cursor: Int, schema: SchemaSnapshot, limit: Int = defaultLimit) -> CompletionResult {
-        let lexer = SQLLexer(text)
-        let cursor = max(0, min(cursor, lexer.units.count))
+        complete(CompletionRequest(text: text, cursor: cursor), schema: schema, limit: limit)
+    }
+
+    public static func complete(_ request: CompletionRequest, schema: SchemaSnapshot, options: CompletionOptions = CompletionOptions(),
+                                limit: Int = defaultLimit) -> CompletionResult {
+        let lexer = SQLLexer(request.text, mode: options.lexingMode)
+        let cursor = max(0, min(request.cursor, lexer.units.count))
         let allTokens = lexer.tokens()
 
         // Restrict to the statement around the cursor.
@@ -98,7 +103,8 @@ public enum CompletionEngine {
         let pool = CompletionPool(candidates)
         return CompletionResult(replacementRange: name.replacementRange, prefix: name.prefix,
                                 items: CompletionRanking.rank(pool, prefix: name.prefix, limit: limit, quoted: name.isQuoted),
-                                missingColumns: missing, missingDatabases: missingDatabases, expectsObjectName: expectsObjectName,
+                                missingColumns: missing, missingDatabases: missingDatabases,
+                                autoOpen: expectsObjectName ? .immediately : .whenTyping,
                                 isQuoted: name.isQuoted, allowsNumericName: allowsNumericName, pool: pool)
     }
 

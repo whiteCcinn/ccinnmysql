@@ -33,11 +33,13 @@ private final class EditorHarness {
         let requests = CallCounter()
         completionRequests = requests
         if let completionSchema {
-            completionProvider = { text, cursor, deliver in
+            completionProvider = { request, deliver in
                 requests.count += 1
-                requests.texts.append(text)
-                if providerDelay > .zero { try? await Task.sleep(for: providerDelay) }
-                deliver(CompletionEngine.complete(text: text, cursor: cursor, schema: completionSchema))
+                requests.texts.append(request.text)
+                return Task {
+                    if providerDelay > .zero { try? await Task.sleep(for: providerDelay) }
+                    deliver(CompletionEngine.complete(request, schema: completionSchema))
+                }
             }
         }
         textView = SQLTextView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
@@ -554,10 +556,12 @@ struct CompletionPopupTests {
     @Test func aSecondAnswerReplacesTheFirst() async throws {
         let harness = EditorHarness("select * from ")
         let empty = SchemaSnapshot(currentDatabase: "demo", databases: ["demo"], objectsByDatabase: ["demo": []])
-        harness.completionProvider = { text, cursor, deliver in
-            deliver(CompletionEngine.complete(text: text, cursor: cursor, schema: empty))
-            try? await Task.sleep(for: .milliseconds(80))
-            deliver(CompletionEngine.complete(text: text, cursor: cursor, schema: Self.schema))
+        harness.completionProvider = { request, deliver in
+            Task {
+                deliver(CompletionEngine.complete(request, schema: empty))
+                try? await Task.sleep(for: .milliseconds(80))
+                deliver(CompletionEngine.complete(request, schema: Self.schema))
+            }
         }
         harness.render()
         harness.typeAtEnd("crm_p")
@@ -596,10 +600,12 @@ struct CompletionPopupTests {
     private static func twoAnswers(first: [String]) -> CompletionProvider {
         let partial = SchemaSnapshot(currentDatabase: "demo", databases: ["demo"],
                                      objectsByDatabase: ["demo": first.map { SchemaSnapshot.ObjectEntry(name: $0, kind: .table) }])
-        return { text, cursor, deliver in
-            deliver(CompletionEngine.complete(text: text, cursor: cursor, schema: partial))
-            try? await Task.sleep(for: .milliseconds(80))
-            deliver(CompletionEngine.complete(text: text, cursor: cursor, schema: Self.schema))
+        return { request, deliver in
+            Task {
+                deliver(CompletionEngine.complete(request, schema: partial))
+                try? await Task.sleep(for: .milliseconds(80))
+                deliver(CompletionEngine.complete(request, schema: Self.schema))
+            }
         }
     }
 

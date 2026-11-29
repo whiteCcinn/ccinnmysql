@@ -96,7 +96,7 @@ enum CompletionRanking {
     static func backQuoted(_ item: CompletionItem) -> CompletionItem {
         switch item.kind {
         case .keyword, .function: item
-        case .column, .alias, .table, .view, .routine, .database:
+        case .snippet, .column, .alias, .table, .view, .routine, .database, .value, .dataType:
             CompletionItem(kind: item.kind, label: item.label, insertText: SQLText.quoteIdentifier(item.label), detail: item.detail)
         }
     }

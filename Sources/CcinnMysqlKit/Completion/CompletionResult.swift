@@ -2,24 +2,53 @@ import Foundation
 import MySQLKit
 
 public struct CompletionItem: Sendable, Hashable, Identifiable {
+    /// In the order equal matches are listed.
     public enum Kind: Int, Sendable, Hashable {
-        case column, alias, table, view, routine, database, function, keyword
+        /// Several names at once: a join with its condition, every column of an INSERT.
+        case snippet
+        case column, alias, table, view, routine, database, function, value, dataType, keyword
     }
 
     public let kind: Kind
+    /// What is listed and matched against the typed letters.
     public let label: String
     public let insertText: String
     /// Secondary text: column type and table, function signature, object kind.
     public let detail: String?
+    /// One more line for the selected item: a column's or table's comment, what a function does.
+    public let documentation: String?
+    /// How well the item fits its position, whatever was typed: higher first among equal matches.
+    public let relevance: Int
+    /// Where the caret goes in `insertText` (UTF-16), its end when `nil`: between a function's parentheses.
+    public let caretOffset: Int?
+    /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again.
+    public let continues: Bool
+    /// The parts of `label` (UTF-16) that the typed letters matched, to highlight; set by ranking.
+    public var matchedRanges: [Range<Int>] = []
 
-    public init(kind: Kind, label: String, insertText: String, detail: String?) {
+    public init(kind: Kind, label: String, insertText: String, detail: String?, documentation: String? = nil, relevance: Int = 0,
+                caretOffset: Int? = nil, continues: Bool = false) {
         self.kind = kind
         self.label = label
         self.insertText = insertText
         self.detail = detail
+        self.documentation = documentation
+        self.relevance = relevance
+        self.caretOffset = caretOffset
+        self.continues = continues
     }
 
     public var id: String { "\(kind.rawValue)\u{1F}\(label)\u{1F}\(detail ?? "")" }
+}
+
+/// Whether a list opens before anything is typed.
+public enum CompletionAutoOpen: Sendable, Equatable {
+    /// Only once a letter is typed, or when asked for.
+    case whenTyping
+    /// At once, with nothing selected: Return still breaks the line, Tab and the arrow keys enter the list.
+    case softly
+    /// At once, the first item selected: only a table, routine or database name can follow.
+    case immediately
 }
 
 /// The suggestions for the name at the cursor, and every candidate for its position, so the editor can follow the
@@ -35,9 +64,10 @@ public struct CompletionResult: Sendable {
     public let missingColumns: [TableKey]
     /// Databases whose object lists are needed but not loaded yet.
     public let missingDatabases: [String]
-    /// The cursor is where a table, routine or database name must follow (`FROM `, `JOIN `, `CALL `, `USE `, …), so
-    /// the editor may offer the list before anything is typed.
-    public let expectsObjectName: Bool
+    /// Whether the editor may offer the list before anything is typed.
+    public let autoOpen: CompletionAutoOpen
+    /// The cursor is where a table, routine or database name must follow (`FROM `, `JOIN `, `CALL `, `USE `, …).
+    public var expectsObjectName: Bool { autoOpen == .immediately }
     /// The name is back-quoted; items go in back-quoted.
     public let isQuoted: Bool
     /// Digits may start a name here (after `FROM`, after a dot); elsewhere `20` is a number and matches nothing.
@@ -45,20 +75,20 @@ public struct CompletionResult: Sendable {
     let pool: CompletionPool
 
     public init(replacementRange: Range<Int>, prefix: String, items: [CompletionItem], missingColumns: [TableKey] = [],
-                missingDatabases: [String] = [], expectsObjectName: Bool = false, isQuoted: Bool = false) {
+                missingDatabases: [String] = [], autoOpen: CompletionAutoOpen = .whenTyping, isQuoted: Bool = false) {
         self.init(replacementRange: replacementRange, prefix: prefix, items: items, missingColumns: missingColumns,
-                  missingDatabases: missingDatabases, expectsObjectName: expectsObjectName, isQuoted: isQuoted,
-                  allowsNumericName: expectsObjectName, pool: CompletionPool(items))
+                  missingDatabases: missingDatabases, autoOpen: autoOpen, isQuoted: isQuoted,
+                  allowsNumericName: autoOpen == .immediately, pool: CompletionPool(items))
     }
 
     init(replacementRange: Range<Int>, prefix: String, items: [CompletionItem], missingColumns: [TableKey],
-         missingDatabases: [String], expectsObjectName: Bool, isQuoted: Bool, allowsNumericName: Bool, pool: CompletionPool) {
+         missingDatabases: [String], autoOpen: CompletionAutoOpen, isQuoted: Bool, allowsNumericName: Bool, pool: CompletionPool) {
         self.replacementRange = replacementRange
         self.prefix = prefix
         self.items = items
         self.missingColumns = missingColumns
         self.missingDatabases = missingDatabases
-        self.expectsObjectName = expectsObjectName
+        self.autoOpen = autoOpen
         self.isQuoted = isQuoted
         self.allowsNumericName = allowsNumericName
         self.pool = pool
@@ -70,7 +100,7 @@ public struct CompletionResult: Sendable {
         guard offset != 0 else { return self }
         return CompletionResult(replacementRange: (replacementRange.lowerBound + offset)..<(replacementRange.upperBound + offset),
                                 prefix: prefix, items: items, missingColumns: missingColumns, missingDatabases: missingDatabases,
-                                expectsObjectName: expectsObjectName, isQuoted: isQuoted, allowsNumericName: allowsNumericName,
+                                autoOpen: autoOpen, isQuoted: isQuoted, allowsNumericName: allowsNumericName,
                                 pool: pool)
     }
 
@@ -104,7 +134,7 @@ public struct CompletionResult: Sendable {
             ? [] : CompletionRanking.rank(pool, prefix: prefix, limit: limit, quoted: isQuoted)
         return CompletionResult(replacementRange: start..<end, prefix: prefix, items: items,
                                 missingColumns: missingColumns, missingDatabases: missingDatabases,
-                                expectsObjectName: expectsObjectName, isQuoted: isQuoted, allowsNumericName: allowsNumericName,
+                                autoOpen: autoOpen, isQuoted: isQuoted, allowsNumericName: allowsNumericName,
                                 pool: pool)
     }
 

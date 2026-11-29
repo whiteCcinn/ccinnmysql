@@ -689,22 +689,25 @@ final class SQLTabModel {
 
     /// Delivers what the cached schema allows at once, then again once missing object lists and columns have loaded.
     /// Schema older than `SchemaCachePolicy.maxAge` reloads in the background for the next request.
-    func completions(text: String, cursor: Int, deliver: @escaping @MainActor (CompletionResult) -> Void) async {
-        let database = self.database
-        let version = workspace.completionSchemaVersion
-        let first = await Self.complete(text: text, cursor: cursor, schema: workspace.completionSnapshot(currentDatabase: database))
-        deliver(first)
-        workspace.refreshStaleSchema(databases: [database].compactMap { $0 } + first.missingDatabases)
-        guard first.needsMoreSchema, !Task.isCancelled else { return }
-        await workspace.ensureSchema(columns: first.missingColumns, databases: first.missingDatabases)
-        guard !Task.isCancelled, workspace.completionSchemaVersion != version else { return }
-        deliver(await Self.complete(text: text, cursor: cursor, schema: workspace.completionSnapshot(currentDatabase: database)))
+    func completions(for request: CompletionRequest, deliver: @escaping @MainActor (CompletionResult) -> Void) -> Task<Void, Never>? {
+        Task {
+            let database = self.database
+            let version = workspace.completionSchemaVersion
+            let first = await Self.complete(request, schema: workspace.completionSnapshot(currentDatabase: database))
+            guard !Task.isCancelled else { return }
+            deliver(first)
+            workspace.refreshStaleSchema(databases: [database].compactMap { $0 } + first.missingDatabases)
+            guard first.needsMoreSchema else { return }
+            await workspace.ensureSchema(columns: first.missingColumns, databases: first.missingDatabases)
+            guard !Task.isCancelled, workspace.completionSchemaVersion != version else { return }
+            deliver(await Self.complete(request, schema: workspace.completionSnapshot(currentDatabase: database)))
+        }
     }
 
     /// Runs the (pure) completion engine off the main actor.
-    private nonisolated static func complete(text: String, cursor: Int, schema: SchemaSnapshot) async -> CompletionResult {
+    private nonisolated static func complete(_ request: CompletionRequest, schema: SchemaSnapshot) async -> CompletionResult {
         await Task.detached(priority: .userInitiated) {
-            CompletionEngine.complete(text: text, cursor: cursor, schema: schema)
+            CompletionEngine.complete(request, schema: schema)
         }.value
     }
 
