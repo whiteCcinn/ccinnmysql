@@ -28,7 +28,7 @@ public enum CompletionEngine {
             return .empty(at: cursor)
         }
         let significant = tokens.filter { $0.kind != .comment }
-        let outline = SQLOutline.parse(tokens: significant, lexer: lexer)
+        let outline = SQLOutline.parse(tokens: significant, lexer: lexer, typedName: name.replacementRange)
         let position = CompletionPosition.locate(tokens: significant, lexer: lexer, cursor: name.replacementRange.lowerBound, outline: outline)
         let context = CompletionContext(schema: schema, options: options, invocation: request.invocation, lexer: lexer, tokens: significant,
                                         outline: outline, position: position, replacementRange: name.replacementRange, isQuoted: name.isQuoted)

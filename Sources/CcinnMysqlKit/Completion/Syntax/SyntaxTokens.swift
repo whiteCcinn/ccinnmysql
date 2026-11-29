@@ -8,11 +8,12 @@ struct SyntaxTokens: Sendable {
     /// Unquoted words in upper case, punctuation and operators as written; empty for literals and quoted names.
     let words: [String]
 
-    /// The tokens that end by `limit`.
-    init(_ tokens: [SQLToken], lexer: SQLLexer, endingBy limit: Int = .max) {
+    /// The tokens that end by `limit`. The one at `typedName` is a name, whatever it spells.
+    init(_ tokens: [SQLToken], lexer: SQLLexer, endingBy limit: Int = .max, typedName: Range<Int>? = nil) {
         self.lexer = lexer
         self.tokens = tokens.prefix { $0.range.upperBound <= limit }.filter { $0.kind != .comment && $0.kind != .executableComment }
-        words = self.tokens.map { (token: SQLToken) -> String in Self.word(of: token, lexer) }
+        let typed = typedName.flatMap { $0.isEmpty ? nil : $0 }
+        words = self.tokens.map { (token: SQLToken) -> String in token.range == typed ? "" : Self.word(of: token, lexer) }
     }
 
     var count: Int { tokens.count }
