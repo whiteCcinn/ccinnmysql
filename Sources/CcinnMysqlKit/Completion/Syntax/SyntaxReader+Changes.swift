@@ -27,11 +27,12 @@ extension SyntaxReader {
             }
             offer(.keywords, CompletionKeywords.afterInsertColumns)
         }
-        readInsertedRows(block, target: target)
-        readInsertTail(block)
+        let query = readInsertedRows(block, target: target)
+        readInsertTail(block, after: query)
     }
 
-    private mutating func readInsertedRows(_ block: Int, target: [String]) {
+    /// VALUES, SET, or a query, whose block is returned.
+    private mutating func readInsertedRows(_ block: Int, target: [String]) -> Int? {
         switch word {
         case "VALUES", "VALUE":
             readInsertValues(block)
@@ -42,7 +43,7 @@ extension SyntaxReader {
             readAssignments(block, followers: CompletionKeywords.insertTail)
             readRowAlias(block, target: target)
         default:
-            guard word == "WITH" || startsQueryTerm else { return }
+            guard word == "WITH" || startsQueryTerm else { return nil }
             let outerTail = queryTail
             queryTail = (depth, CompletionKeywords.insertTail)
             // The query does not see the table written to.
@@ -50,7 +51,9 @@ extension SyntaxReader {
             readQuery(query)
             closeBlock(query)
             queryTail = outerTail
+            return query
         }
+        return nil
     }
 
     /// `VALUES (…), (…)`: each value is compared, in effect, with the column listed at its place.
@@ -98,11 +101,31 @@ extension SyntaxReader {
         offer(.keywords, CompletionKeywords.insertTail)
     }
 
-    private mutating func readInsertTail(_ block: Int) {
-        if word == "ON", acceptPhrase(CompletionKeywords.onDuplicateKey) != nil {
-            readAssignments(block, followers: ["RETURNING"])
+    private mutating func readInsertTail(_ block: Int, after query: Int?) {
+        if word == "ON" {
+            let start = index
+            if acceptPhrase(CompletionKeywords.onDuplicateKey) != nil {
+                let values = query.flatMap { openValuesBlock(block, query: $0, from: start) } ?? block
+                readAssignments(block, valuesIn: values, followers: ["RETURNING"])
+                if values != block { closeBlock(values) }
+            }
         }
         readReturning(block)
+    }
+
+    /// The block of the values after INSERT … SELECT … ON DUPLICATE KEY UPDATE: they see the table written to and, unless
+    /// the query groups or unites rows, the tables it reads, all alike.
+    private mutating func openValuesBlock(_ block: Int, query: Int, from start: Int) -> Int? {
+        let isUnion = blocks[query...].contains { (other: SQLOutline.Block) -> Bool in
+            if case .setOperationBranch(first: query) = other.nesting { return true }
+            return false
+        }
+        guard !isUnion, !groupedBlocks.contains(query) else { return nil }
+        let values = openBlock(.other, nesting: .derivedTable, parent: block)
+        let end = source.lexer.units.count
+        blocks[values].range = min(source.start(of: start), end)..<end
+        blocks[values].sources = blocks[block].sources + blocks[query].sources
+        return values
     }
 
     mutating func readReturning(_ block: Int) {
@@ -115,11 +138,11 @@ extension SyntaxReader {
     // MARK: Assignments
 
     /// `a = 1, t.b = c` after SET or ON DUPLICATE KEY UPDATE.
-    mutating func readAssignments(_ block: Int, followers: [String]) {
+    mutating func readAssignments(_ block: Int, valuesIn values: Int? = nil, followers: [String]) {
         var names: [String] = []
         repeat {
-            offer(.column(.setTarget, listed: names))
-            var context = ExpressionContext(clause: .set, block: block)
+            offer(.column(.setTarget, listed: names), block: values == nil ? nil : block)
+            var context = ExpressionContext(clause: .set, block: values ?? block)
             context.startsItem = false
             context.followers = followers
             if isName {

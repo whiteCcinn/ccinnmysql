@@ -370,6 +370,12 @@ struct CompletionPositionTests {
         WITH RECURSIVE r AS (SELECT id FROM customers UNION ALL SELECT id FROM orders) SELECT * FROM r WHERE | => operand(where) item
         WITH r AS (SELECT 1 UNION SELECT 2), s AS (SELECT | FROM t) SELECT 1 => operand(select) item @3
         INSERT INTO t SELECT 1 UNION SELECT 2 ON DUPLICATE KEY UPDATE | => column.set
+        INSERT INTO t SELECT a FROM u c ON DUPLICATE KEY UPDATE | => column.set
+        INSERT INTO t SELECT a FROM u c ON DUPLICATE KEY UPDATE b = | => operand(set) cmp=b eq @2
+        INSERT INTO t SELECT a FROM u c ON DUPLICATE KEY UPDATE b = c.| => member(c).column @2
+        INSERT INTO t SELECT a FROM u c ON DUPLICATE KEY UPDATE b = c.x, | => column.set[b]
+        INSERT INTO t SELECT a FROM u GROUP BY a ON DUPLICATE KEY UPDATE b = | => operand(set) cmp=b eq
+        INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE b = | => operand(set) cmp=b eq
         CREATE VIEW v AS SELECT 1 UNION SELECT 2 WITH | => keywords
         """)
     }

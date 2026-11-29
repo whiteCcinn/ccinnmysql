@@ -38,6 +38,8 @@ struct SyntaxReader {
     var listed: [[String]] = []
     /// Aggregate calls read in the current query, window functions not counted.
     var aggregates = 0
+    /// The queries that have a GROUP BY.
+    var groupedBlocks: Set<Int> = []
     /// What may follow the query of an INSERT or a view, at the depth it is read at.
     var queryTail: (depth: Int, keywords: [String])?
     /// What the next statement is nested in: a trigger's body sees the rows NEW and OLD.

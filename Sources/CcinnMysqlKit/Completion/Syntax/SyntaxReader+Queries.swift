@@ -310,6 +310,7 @@ extension SyntaxReader {
     }
 
     private mutating func readGroupBy(_ block: Int) {
+        groupedBlocks.insert(block)
         next()
         readBy()
         var context = ExpressionContext(clause: .groupBy, block: block)
