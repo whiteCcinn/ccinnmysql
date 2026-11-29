@@ -446,7 +446,7 @@ final class SQLCompletionController: SQLTextInputObserver {
     /// Shows the active list, or hides the panel (keeping the list) when there is nothing worth showing.
     private func present(keepingSelection: Bool = false) {
         guard let active = activeCompletion, let textView, !active.result.items.isEmpty, !isTypedInFull(active.result, in: textView),
-              !isQuotedNameInDoubt(active.result, in: textView), let selection = initialSelection(of: active) else { return hidePanel() }
+              let selection = initialSelection(of: active) else { return hidePanel() }
         list.update(items: active.result.items, prefix: active.result.prefix, selecting: selection, keepingSelection: keepingSelection)
         showPanel(at: active.result.replacementRange.lowerBound, of: textView)
     }
@@ -468,12 +468,6 @@ final class SQLCompletionController: SQLTextInputObserver {
               let storage = textView.textStorage, result.replacementRange.upperBound <= storage.length else { return false }
         let name = storage.mutableString.substring(with: NSRange(result.replacementRange))
         return only.insertText.caseInsensitiveCompare(name) == .orderedSame
-    }
-
-    /// An item replaces the name at the cursor and nothing else: no list where its end is not certain.
-    private func isQuotedNameInDoubt(_ result: CompletionResult, in textView: SQLTextView) -> Bool {
-        guard result.isQuoted, let text = textView.textStorage?.mutableString else { return false }
-        return QuotedNameEnd.isInDoubt(result.replacementRange, cursor: textView.selectedRange().location, in: text)
     }
 
     private func showPanel(at location: Int, of textView: SQLTextView) {

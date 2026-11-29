@@ -218,15 +218,16 @@ extension CompletionPopupTests {
         #expect(accepting("order i", at: "SELECT * FROM `|` o WHERE a = '`' AND b = '`'") == "SELECT * FROM `order items` o WHERE a = '`' AND b = '`'")
     }
 
-    // Where the range the engine found would leave the name's closing quote behind, or take the text up to a quote that
-    // is in a string or a comment, nothing is listed.
-    @Test(arguments: [("`order i", "SELECT * FROM | o WHERE a = '`'"), ("`order i", "SELECT * FROM | o -- it`s"),
-                      ("`order i", "SELECT * FROM | o JOIN `customers c"), ("order item", "SELECT * FROM `|x wide` o WHERE a = '`'"),
-                      ("r", "SELECT * FROM `o|der items` o WHERE a = '`'"), ("`or", "SELECT * FROM |orders o WHERE a = '`'"),
-                      ("`or", "SELECT * FROM |orders o WHERE a = 1 -- it`s")])
-    func aQuotedNameWhoseEndIsInDoubtListsNothing(_ typed: String, _ marked: String) {
-        let result = accepting(typed, at: marked)
-        #expect(result == nil)
+    // A stray quote (in a string, in a comment, of an open name) neither ends the name nor takes part of it; where the
+    // line reads two ways, nothing is listed.
+    @Test func aStrayQuoteNeverEatsTextAroundTheName() {
+        #expect(accepting("`order i", at: "SELECT * FROM | o WHERE a = '`'") == "SELECT * FROM `order items` o WHERE a = '`'")
+        #expect(accepting("`order i", at: "SELECT * FROM | o -- it`s") == "SELECT * FROM `order items` o -- it`s")
+        #expect(accepting("`order i", at: "SELECT * FROM | o JOIN `customers c") == nil)
+        #expect(accepting("order item", at: "SELECT * FROM `|x wide` o WHERE a = '`'") == nil)
+        #expect(accepting("r", at: "SELECT * FROM `o|der items` o WHERE a = '`'") == "SELECT * FROM `orders` o WHERE a = '`'")
+        #expect(accepting("`or", at: "SELECT * FROM |orders o WHERE a = '`'") == "SELECT * FROM `orders` o WHERE a = '`'")
+        #expect(accepting("`or", at: "SELECT * FROM |orders o WHERE a = 1 -- it`s") == "SELECT * FROM `orders` o WHERE a = 1 -- it`s")
     }
 
     @Test func aQuotedNameWithoutAClosingQuoteOnItsLineReplacesItsLettersOnly() {
