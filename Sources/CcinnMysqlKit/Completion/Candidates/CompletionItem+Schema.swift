@@ -37,11 +37,11 @@ extension CompletionItem {
 
     /// The same suggestion with another text, as a position needs it.
     func with(label: String? = nil, insertText: String? = nil, detail: String? = nil, caretOffset: Int? = nil,
-              continues: Bool? = nil) -> CompletionItem {
+              continues: Bool? = nil, trailingSpace: Bool? = nil) -> CompletionItem {
         var item = CompletionItem(kind: kind, label: label ?? self.label, insertText: insertText ?? self.insertText,
                                   detail: detail ?? self.detail, documentation: documentation, relevance: relevance,
                                   caretOffset: caretOffset ?? self.caretOffset, continues: continues ?? self.continues,
-                                  trailingSpace: trailingSpace)
+                                  trailingSpace: trailingSpace ?? self.trailingSpace)
         item.matchedRanges = matchedRanges
         return item
     }

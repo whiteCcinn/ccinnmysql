@@ -94,6 +94,12 @@ struct CompletionTypedWordTests {
         #expect(missing.isEmpty, "\(context): \(missing)")
     }
 
+    /// The quote before it is not closed yet.
+    @Test(arguments: ["SELECT `¦ FROM orders o", "SELECT o.id, `¦ FROM orders o WHERE 1", "SELECT * FROM orders o WHERE `¦", "SELECT id FROM orders o ORDER BY `¦"])
+    func theColumnsAreThoseOfItsBeginningBehindAnOpenQuote(context: String) {
+        theColumnsAreThoseOfItsBeginning(context: context)
+    }
+
     /// A keyword the cursor stands before is none being typed.
     @Test func aKeywordAfterTheCursorStaysOne() {
         #expect(Self.sketch("SELECT ¦FROM orders o", typing: "") == ["select orders o ->"])

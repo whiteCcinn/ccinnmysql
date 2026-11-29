@@ -10,22 +10,57 @@ struct ScopeNames {
     private let qualifiers: [String?]
     /// The same unquoted, to be read.
     private let displays: [String?]
+    /// The level of the nearest source of each qualifier (lower-cased).
+    private let nearestLevels: [String: Int]
+    /// The places of the sources by their qualifier (lower-cased), innermost first.
+    private let placesByQualifier: [String: [Int]]
+    /// The first place of every column set, innermost first.
+    private let distinctPlaces: [Int]
 
     init(_ sources: [ScopeSource], in context: CompletionContext) {
         self.sources = sources
         self.context = context
         let merged = MergedColumns(of: sources, in: context)
         self.merged = merged
-        var counts: [Int: [String: Int]] = [:]
-        for (index, source) in sources.enumerated() {
-            for column in source.columns.list where !merged.hides(column.key, ofSource: index) {
-                counts[source.level, default: [:]][column.key, default: 0] += 1
-            }
+        counts = Self.counts(of: sources, merged)
+        var nearest: [String: Int] = [:]
+        for source in sources {
+            guard let qualifier = source.qualifier?.lowercased() else { continue }
+            nearest[qualifier] = min(nearest[qualifier] ?? source.level, source.level)
         }
-        self.counts = counts
+        nearestLevels = nearest
+        placesByQualifier = Dictionary(grouping: sources.indices) { sources[$0].qualifier?.lowercased() ?? "" }
+        var seen = Set<ObjectIdentifier>()
+        distinctPlaces = sources.indices.filter { seen.insert(ObjectIdentifier(sources[$0].columns)).inserted }
         let paths = Self.qualifiers(of: sources)
         qualifiers = paths.map { (path: [String]?) -> String? in path.map(context.qualified) }
         displays = paths.map { (path: [String]?) -> String? in path?.joined(separator: ".") }
+    }
+
+    /// Sources that share their columns are counted together: a statement may read one wide table a thousand times.
+    private static func counts(of sources: [ScopeSource], _ merged: MergedColumns) -> [Int: [String: Int]] {
+        struct Use {
+            let columns: ScopeColumns
+            var count = 0
+        }
+        var uses: [Int: [ObjectIdentifier: Use]] = [:]
+        for source in sources {
+            uses[source.level, default: [:]][ObjectIdentifier(source.columns), default: Use(columns: source.columns)].count += 1
+        }
+        var counts: [Int: [String: Int]] = [:]
+        for (level, uses) in uses {
+            var names: [String: Int] = [:]
+            for use in uses.values {
+                for column in use.columns.list { names[column.key, default: 0] += use.count }
+            }
+            counts[level] = names
+        }
+        for (index, source) in sources.enumerated() {
+            for key in merged.keysHidden(ofSource: index) where source.columns.column(withKey: key) != nil {
+                counts[source.level]?[key, default: 1] -= 1
+            }
+        }
+        return counts
     }
 
     /// The alias or table name; with its database where another source of the block has that name.
@@ -51,9 +86,9 @@ struct ScopeNames {
     func isHidden(_ key: String, ofSource index: Int) -> Bool {
         guard sources.indices.contains(index), sources[index].level > 0 else { return false }
         let source = sources[index]
-        guard counts.contains(where: { $0.key < source.level && $0.value[key] != nil }) else { return false }
+        guard isNearer(key, than: source.level) else { return false }
         guard let qualifier = source.qualifier else { return true }
-        return sources.contains { $0.level < source.level && $0.isNamed(qualifier) }
+        return (nearestLevels[qualifier.lowercased()] ?? source.level) < source.level
     }
 
     func qualifier(ofSource index: Int) -> String? { qualifiers.indices.contains(index) ? qualifiers[index] : nil }
@@ -64,7 +99,12 @@ struct ScopeNames {
         let level = sources[index].level
         if (counts[level]?[key] ?? 0) > 1 { return true }
         // A source nearer to the position has it too.
-        return counts.contains { $0.key < level && $0.value[key] != nil }
+        return isNearer(key, than: level)
+    }
+
+    /// A source of a block inside the one at `level` has the column.
+    private func isNearer(_ key: String, than level: Int) -> Bool {
+        counts.contains { $0.key < level && ($0.value[key] ?? 0) > 0 }
     }
 
     /// Column `name` of source `index` as it goes in. `qualifies` is off where the grammar takes plain columns.
@@ -82,11 +122,17 @@ struct ScopeNames {
     func resolve(_ path: [String]) -> (source: Int, column: ScopeColumn)? {
         guard let name = path.last?.lowercased() else { return nil }
         let qualifier = Array(path.dropLast())
-        for (index, source) in sources.enumerated() where qualifier.isEmpty || CompletionScope.names(source.outline, qualifier) {
-            if let column = source.columns.column(withKey: name) { return (index, column) }
-            // The innermost source of that name hides the others.
-            if !qualifier.isEmpty { return nil }
+        guard let own = qualifier.last else {
+            return distinctPlaces.lazy.compactMap { place in sources[place].columns.column(withKey: name).map { (place, $0) } }.first
         }
-        return nil
+        // The innermost source of that name hides the others.
+        let place = placesByQualifier[own.lowercased()]?.first { CompletionScope.names(sources[$0].outline, qualifier) }
+        return place.flatMap { place in sources[place].columns.column(withKey: name).map { (place, $0) } }
+    }
+
+    /// A source of the block itself has the column.
+    func isOwnColumn(_ name: String) -> Bool {
+        let key = name.lowercased()
+        return distinctPlaces.contains { sources[$0].level == 0 && sources[$0].columns.column(withKey: key) != nil }
     }
 }

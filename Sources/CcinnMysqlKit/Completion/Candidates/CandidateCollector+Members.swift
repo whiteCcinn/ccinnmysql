@@ -73,8 +73,10 @@ extension CandidateCollector {
             return
         }
         let names = ScopeNames(scope.sources(of: context.position.block), in: context)
-        for (index, source) in names.sources.enumerated() {
-            for column in source.columns.list where column.info?.isGenerated != true {
+        var total = 0
+        for (index, source) in names.sources.enumerated() where total < Self.maxColumns {
+            for column in source.columns.list where column.info?.isGenerated != true && total < Self.maxColumns {
+                total += 1
                 if listed.contains(column.key), !names.isAmbiguous(column.key, ofSource: index) { continue }
                 add(CompletionItem(column: column.name, info: column.info, source: names.display(ofSource: index),
                                    insertText: names.written(column, ofSource: index), relevance: CompletionRelevance.column))
@@ -85,11 +87,17 @@ extension CandidateCollector {
 
     /// The columns the joined table shares with those before it.
     private mutating func addUsingColumns(except listed: Set<String>) {
-        let sources = scope.sources(of: context.position.block, before: context.cursor)
+        let cursor = context.cursor
+        let sides = JoinSides.ofCondition(in: context)
+        let sources = scope.sources(of: context.position.block) { (source: SQLOutline.Source) -> Bool in
+            sides?.contains(source, before: cursor) ?? (source.range.upperBound <= cursor)
+        }
         guard let joined = sources.last else { return }
-        let earlier = sources.dropLast()
+        var seen = Set<ObjectIdentifier>()
+        let left = sources.dropLast().filter { !(sides?.isRight($0.outline) ?? false) }
+        let earlier = left.map(\.columns).filter { seen.insert(ObjectIdentifier($0)).inserted }
         for column in joined.columns.list where !listed.contains(column.key) {
-            guard earlier.contains(where: { $0.columns.column(withKey: column.key) != nil }) else { continue }
+            guard earlier.contains(where: { $0.column(withKey: column.key) != nil }) else { continue }
             addPlain(column, of: joined.qualifier)
         }
     }

@@ -7,15 +7,18 @@ enum CompletionRanking {
     /// asked for, then by match class (whatever was typed in full first, of any kind), relevance, usage, kind,
     /// then (once something is typed) shorter labels and natural order (`t2` before `t10`). While nothing is typed a
     /// segment that keeps its order (a table's columns) does, whatever was used lately. O(candidates); a back-quoted
-    /// name takes only names.
-    static func rank(_ pool: CompletionPool, prefix: String, limit: Int, quoted: Bool = false) -> [CompletionItem] {
+    /// name takes only names. `separated`: a word follows at once, so what goes in needs a space after it.
+    static func rank(_ pool: CompletionPool, prefix: String, limit: Int, quoted: Bool = false, separated: Bool = false) -> [CompletionItem] {
         let needle = CompletionNeedle(prefix)
         let length = prefix.utf16.count
         var best = TopK.Selection<Ranked>(count: limit) { precedes($0, $1, in: pool) }
         for (partIndex, part) in pool.parts.enumerated() where part.minimumPrefix <= length {
             rank(part, index: partIndex, needle, pool, quoted: quoted, into: &best)
         }
-        return best.sorted().map { finished($0, in: pool, prefix: prefix, needle) }
+        return best.sorted().map { (ranked: Ranked) -> CompletionItem in
+            let item = finished(ranked, in: pool, prefix: prefix, needle)
+            return separated && item.caretOffset == nil && !item.insertText.hasSuffix(".") ? item.with(trailingSpace: true) : item
+        }
     }
 
     private static func rank(_ part: CompletionPart, index partIndex: Int, _ needle: CompletionNeedle, _ pool: CompletionPool,
@@ -92,7 +95,8 @@ enum CompletionRanking {
         return quoted
     }
 
-    /// -1, 0 or 1. Runs of digits compare by value (`t2` < `t10`); everything else by UTF-8 unit.
+    /// -1, 0 or 1; 0 only for equal names. Runs of digits compare by value (`t2` < `t10`), then, when nothing else differs,
+    /// those with fewer leading zeros come first (`t1` < `t01`); everything else by UTF-8 unit.
     static func naturalCompare(_ lhs: ArraySlice<UInt8>, _ rhs: ArraySlice<UInt8>) -> Int {
         var left = lhs.startIndex
         var right = rhs.startIndex
@@ -116,7 +120,11 @@ enum CompletionRanking {
         }
         let leftRest = lhs.endIndex - left
         let rightRest = rhs.endIndex - right
-        return leftRest == rightRest ? 0 : (leftRest < rightRest ? -1 : 1)
+        if leftRest != rightRest { return leftRest < rightRest ? -1 : 1 }
+        if lhs.count != rhs.count { return lhs.count < rhs.count ? -1 : 1 }
+        // As many zeros in all, in other places.
+        guard let place = lhs.indices.first(where: { lhs[$0] != rhs[rhs.startIndex + ($0 - lhs.startIndex)] }) else { return 0 }
+        return lhs[place] > rhs[rhs.startIndex + (place - lhs.startIndex)] ? -1 : 1
     }
 
     /// The digits starting at `start`: where they end, and where they start once leading zeros (but the last) are skipped.

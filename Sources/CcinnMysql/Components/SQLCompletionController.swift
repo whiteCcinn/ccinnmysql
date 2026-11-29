@@ -37,6 +37,10 @@ protocol SQLTextInputObserver: AnyObject {
 final class SQLCompletionController: SQLTextInputObserver {
     /// Whether lists open on their own; off, only ⌃Space opens one.
     var suggestsWhileTyping: @MainActor () -> Bool = { CompletionPreferences.current.suggestsWhileTyping }
+    /// Says a text to VoiceOver; `nil`: as the panel does.
+    var announce: (@MainActor (String) -> Void)? {
+        didSet { panel?.announce = announce }
+    }
     /// What the last edit inserted, as far as it was typed.
     var lastInserted = ""
 
@@ -155,7 +159,9 @@ final class SQLCompletionController: SQLTextInputObserver {
     private enum TypedInput {
         /// Letters and digits, typed or committed by an input method.
         case name
-        case backQuote, dot
+        /// A back-quote with its closer: the name goes between them.
+        case quotePair
+        case dot
         /// A space, a comma, a parenthesis: names may be offered before anything is typed.
         case position
         case deletion, other
@@ -165,18 +171,23 @@ final class SQLCompletionController: SQLTextInputObserver {
             case (.command, _): self = .other
             case (.deletion, ""), (.typing, ""): self = .deletion
             case (.deletion, _): self = .other
-            case (.typing, "`"): self = .backQuote
             case (.typing, "."): self = .dot
             case (.typing, " "), (.typing, ","), (.typing, "("): self = .position
             case (.typing, _): self = inserted.unicodeScalars.allSatisfy(Self.isNameCharacter) ? .name : .other
             }
         }
 
+        /// The editor inserted `opener` with its closer.
+        static func pair(_ opener: String) -> TypedInput {
+            // Unlike this one, a back-quote alone runs to the next one on the line: a list would replace all that text.
+            opener == "`" ? .quotePair : TypedInput(.typing, inserted: opener)
+        }
+
         /// Continues the name at the cursor, whatever that is.
         var belongsToNames: Bool {
             switch self {
             case .name, .deletion: true
-            case .backQuote, .dot, .position, .other: false
+            case .quotePair, .dot, .position, .other: false
             }
         }
 
@@ -276,7 +287,7 @@ final class SQLCompletionController: SQLTextInputObserver {
         hasUnfollowedEdit = false
         guard let textView else { return hide() }
         if let pair {
-            follow(TypedInput(.typing, inserted: pair))
+            follow(.pair(pair))
         } else if edited {
             follow(TypedInput(input, inserted: lastInserted))
         } else {
@@ -305,7 +316,7 @@ final class SQLCompletionController: SQLTextInputObserver {
             ask(.typing)
         case .deletion:
             hide()
-        case .backQuote:
+        case .quotePair:
             ask(.quotedName)
         case .dot:
             ask(.asked(1))
@@ -363,6 +374,7 @@ final class SQLCompletionController: SQLTextInputObserver {
         guard let host, host.acceptsCompletion, let textView, textView.selectedRange().length == 0, !textView.hasMarkedText() else {
             return hide()
         }
+        textView.scrollRangeToVisible(textView.selectedRange())
         let earlier = activeCompletion?.opening.invocation ?? pendingCompletion?.opening.invocation ?? 0
         request(.asked(earlier > 0 ? 2 : 1), keepingList: activeCompletion != nil)
     }
@@ -434,7 +446,7 @@ final class SQLCompletionController: SQLTextInputObserver {
     /// Shows the active list, or hides the panel (keeping the list) when there is nothing worth showing.
     private func present(keepingSelection: Bool = false) {
         guard let active = activeCompletion, let textView, !active.result.items.isEmpty, !isTypedInFull(active.result, in: textView),
-              let selection = initialSelection(of: active) else { return hidePanel() }
+              !runsIntoAnotherName(active.result, in: textView), let selection = initialSelection(of: active) else { return hidePanel() }
         list.update(items: active.result.items, prefix: active.result.prefix, selecting: selection, keepingSelection: keepingSelection)
         showPanel(at: active.result.replacementRange.lowerBound, of: textView)
     }
@@ -458,14 +470,42 @@ final class SQLCompletionController: SQLTextInputObserver {
         return only.insertText.caseInsensitiveCompare(name) == .orderedSame
     }
 
+    /// The quoted name has no closing quote of its own: it ends at the opening quote of a later name on its line, and an
+    /// item would replace everything up to there. Told by the quotes after the caret: the closing one and pairs make an
+    /// odd number.
+    private func runsIntoAnotherName(_ result: CompletionResult, in textView: SQLTextView) -> Bool {
+        guard result.isQuoted, let text = textView.textStorage?.mutableString, result.replacementRange.lowerBound >= 0,
+              result.replacementRange.lowerBound < text.length else { return false }
+        let quote = text.character(at: result.replacementRange.lowerBound)
+        var quotes = 0
+        var index = max(0, textView.selectedRange().location)
+        while index < text.length {
+            let unit = text.character(at: index)
+            if unit == 0x0A || unit == 0x0D { break }
+            if unit == quote { quotes += 1 }
+            index += 1
+        }
+        return quotes > 0 && quotes.isMultiple(of: 2)
+    }
+
     private func showPanel(at location: Int, of textView: SQLTextView) {
         let anchor = textView.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
-        guard let window = textView.window, let screen = Self.screen(showing: anchor, of: window) else { return hidePanel() }
+        guard let window = textView.window, Self.isInView(anchor, of: textView), let screen = Self.screen(showing: anchor, of: window) else {
+            return hidePanel()
+        }
         let panel = panel ?? makePanel()
         panel.show(list, startingOver: !placement.isChosen)
         guard let frame = placement.frame(for: panel.fittingContentSize, at: anchor, in: screen.visibleFrame) else { return hidePanel() }
         panel.open(over: textView, frame: frame)
         watchForDismissal(textView)
+    }
+
+    /// Whether the line at `anchor` (screen coordinates; zero for text out of view) shows in `textView`.
+    private static func isInView(_ anchor: NSRect, of textView: SQLTextView) -> Bool {
+        guard anchor.height > 0, let window = textView.window else { return false }
+        let line = textView.convert(window.convertFromScreen(anchor), from: nil)
+        let visible = textView.visibleRect
+        return line.maxY > visible.minY && line.minY < visible.maxY
     }
 
     /// The screen the caret is on: a window may span two.
@@ -480,11 +520,11 @@ final class SQLCompletionController: SQLTextInputObserver {
             list.select(row)
             self.panel?.select(list.selectedIndex)
         }
-        panel.onAccept = { [weak self] row in
-            // Pressed on this very item: another answer may have moved it meanwhile.
-            guard let self, isListOpen, row == list.selectedIndex, let item = list.selectedItem else { return }
+        panel.onAccept = { [weak self] item in
+            guard let self, isListOpen, item == list.selectedItem else { return }
             if !accept(item) { hide() }
         }
+        panel.announce = announce
         self.panel = panel
         return panel
     }

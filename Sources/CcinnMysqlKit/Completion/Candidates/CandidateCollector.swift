@@ -89,6 +89,8 @@ struct CandidateCollector {
     // MARK: Building blocks
 
     mutating func add(_ item: CompletionItem, matching part: Range<Int>? = nil) {
+        // `` `` `` names nothing.
+        guard !item.label.isEmpty else { return }
         own.append(CompletionCandidate(item, matchedPart: part))
     }
 
@@ -116,10 +118,10 @@ struct CandidateCollector {
     // MARK: Keywords and fixed lists
 
     private mutating func addKeywords() {
-        let isOperand: Bool
-        switch context.position.slot {
-        case .operand, .joinCondition, .characterSet, .collation, .engine: isOperand = true
-        default: isOperand = false
+        let place: KeywordItems.Place = switch context.position.slot {
+        case .statementStart: .statementStart
+        case .operand, .joinCondition, .characterSet, .collation, .engine: .operand
+        default: .other
         }
         let isUnit = context.position.slot == .intervalUnit
         for (index, phrase) in context.position.keywords.enumerated() {
@@ -129,13 +131,13 @@ struct CandidateCollector {
                 keywords.append(CompletionItem(kind: kind, label: phrase, insertText: phrase, detail: nil, relevance: relevance))
             } else {
                 let isLikely = index == 0 && phrase == "SELECT" && startsQuery
-                keywords.append(KeywordItems.item(phrase, relevance: isLikely ? CompletionRelevance.likelyKeyword : relevance, isOperand: isOperand))
+                keywords.append(KeywordItems.item(phrase, relevance: isLikely ? CompletionRelevance.likelyKeyword : relevance, place: place))
             }
         }
         guard context.isWidened else { return }
         let offered = Set(context.position.keywords)
         for word in SQLKeywords.all.subtracting(offered).sorted() {
-            extraKeywords.append(KeywordItems.item(word, relevance: CompletionRelevance.widened, isOperand: isOperand))
+            extraKeywords.append(KeywordItems.item(word, relevance: CompletionRelevance.widened, place: place))
         }
     }
 

@@ -832,4 +832,15 @@ struct CompletionCandidatesTests {
         #expect(Self.complete("DELETE | FROM orders o").autoOpen == .whenTyping, "FROM follows as often")
         #expect(Self.complete("SELECT * FROM orders o FOR UPDATE OF |").missingColumns.isEmpty, "no columns are needed")
     }
+
+    /// Review 5: as the reviewer wrote it.
+    @Test func aColumnTypedInFullBeatsOneUsedLately() {
+        let columns = ["city_code", "city", "name_first", "name"].map { CompletionFixture.column($0) }
+        let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop"], objectsByDatabase: ["shop": CompletionFixture.objects(.table, "customers")],
+                                    columnsByTable: [TableKey(database: "shop", table: "customers"): columns])
+        let options = CompletionOptions(usage: CompletionUsage(counts: ["city_code": 900, "name_first": 900]))
+        for (typed, expected) in [("city", "city"), ("CITY", "city"), ("name", "name"), ("Name", "name")] {
+            #expect(Self.complete("SELECT \(typed)|", schema: schema, options: options).items.first?.label == expected, "\(typed)")
+        }
+    }
 }

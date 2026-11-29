@@ -120,9 +120,9 @@ extension CandidateCollector {
         return TableWriter(context: context, taken: addsAliases ? takenNames : nil)
     }
 
-    /// Nothing after the name is its alias or condition already.
+    /// The grammar takes an alias right after the name, and there is none yet.
     private var acceptsAlias: Bool {
-        if sourceAtCursor?.alias != nil { return false }
+        if sourceAtCursor?.alias != nil || followsWord(in: ["TABLE", "OF"]) { return false }
         guard let next = context.nextToken else { return true }
         switch next.kind {
         case .identifier, .quotedIdentifier, .string:
@@ -130,12 +130,19 @@ extension CandidateCollector {
         case .keyword:
             // A word that may be a name is taken for an alias.
             let word = context.lexer.text(of: next).uppercased()
-            return SQLKeywords.reserved.contains(word) && !["AS", "ON", "USING"].contains(word)
+            return SQLKeywords.reserved.contains(word) && !["AS", "ON", "USING", "PARTITION"].contains(word)
         case .punctuation:
             return !context.isPunctuation(next, 0x2E) && !context.isPunctuation(next, 0x28)
         case .number, .comment, .executableComment, .operator, .variable:
             return true
         }
+    }
+
+    /// `TABLE orders`, `FOR UPDATE OF orders`: no alias goes with these.
+    private func followsWord(in words: Set<String>) -> Bool {
+        let index = context.tokenIndex(at: context.cursor) - 1
+        guard context.tokens.indices.contains(index), CompletionEngine.isName(context.tokens[index]) else { return false }
+        return words.contains(context.lexer.text(of: context.tokens[index]).uppercased())
     }
 
     /// The source whose name is being completed.
@@ -211,9 +218,11 @@ extension CandidateCollector {
         let accepts = acceptsAlias && takesCondition
         let taken = takenNames
         let atCursor = sourceAtCursor
-        let sources = (context.block?.sources ?? []).filter { $0 != atCursor && $0.range.upperBound <= context.cursor }
-        let usesAliases = context.options.addsTableAliases || sources.contains { $0.alias != nil }
-        let present = Set(sources.compactMap { scope.baseTable(of: $0, in: context.position.block) })
+        let before = (context.block?.sources ?? []).filter { $0 != atCursor && $0.range.upperBound <= context.cursor }
+        let sides = JoinSides.ofNextJoin(in: context)
+        let sources = before.filter { sides?.contains($0, before: context.cursor) ?? true }
+        let usesAliases = context.options.addsTableAliases || before.contains { $0.alias != nil }
+        let present = Set(before.compactMap { scope.baseTable(of: $0, in: context.position.block) })
         // The nearest source first: joins usually continue from it.
         for source in sources.reversed().prefix(JoinConditions.maxSources) {
             guard let resolved = resolveForJoin(source), let qualifier = resolved.qualifier else { continue }
@@ -282,6 +291,8 @@ extension CandidateCollector {
 
     /// `qualifying`: a table or routine follows, so the database goes in with its dot and the list of its objects shows.
     mutating func addDatabases(qualifying: Bool) {
+        // Its dot may be there already.
+        let qualifying = qualifying && !context.isFollowedByDot
         let items = schema.databases.map { (database: String) -> CompletionItem in
             let name = context.written(database)
             return CompletionItem(kind: .database, label: database, insertText: qualifying ? name + "." : name, detail: "database",

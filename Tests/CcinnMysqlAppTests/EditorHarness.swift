@@ -1,12 +1,53 @@
 import AppKit
 @testable import CcinnMysqlKit
 import SwiftUI
+import Testing
 @testable import CcinnMysql
+
+/// Waits for `condition`, for as long as a slow machine may take: other tests hold the main actor for seconds, so the
+/// wait is over only after both a generous time and many looks. `false`: it never held.
+@MainActor
+func eventually(_ condition: @MainActor () -> Bool) async throws -> Bool {
+    let deadline = ContinuousClock.now + .seconds(60)
+    var looks = 0
+    while !condition() {
+        looks += 1
+        if looks > 200, ContinuousClock.now > deadline { return condition() }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    return true
+}
+
+/// Holds work until the test lets it go on.
+@MainActor
+final class Gate {
+    private(set) var isOpen: Bool
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(isOpen: Bool) { self.isOpen = isOpen }
+
+    /// How many are held.
+    var held: Int { waiting.count }
+
+    func pass() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        let released = waiting
+        waiting = []
+        for continuation in released { continuation.resume() }
+    }
+}
 
 /// How often the editor asked its completion provider.
 @MainActor
 final class CallCounter {
     var count = 0
+    /// How many of those requests were answered.
+    var answered = 0
     /// The text of every request.
     var texts: [String] = []
 }
@@ -28,9 +69,9 @@ final class EditorHarness {
     let window: NSWindow
     let scrollView: NSScrollView?
 
-    /// `providerDelay` plays a provider that waits for the server before it answers. `scrolls` puts the editor into a
-    /// scroll view of `height`, as the app does.
-    init(_ text: String, diagnostics: [SQLDiagnostic] = [], completionSchema: SchemaSnapshot? = nil, providerDelay: Duration = .zero,
+    /// `server` holds the answers of `completionSchema`, as one that takes its time does, until the test opens it.
+    /// `scrolls` puts the editor into a scroll view of `height`, as the app does.
+    init(_ text: String, diagnostics: [SQLDiagnostic] = [], completionSchema: SchemaSnapshot? = nil, server: Gate? = nil,
          completionProvider provider: CompletionProvider? = nil, scrolls: Bool = false, height: CGFloat = 400) {
         self.text = text
         self.diagnostics = diagnostics
@@ -42,8 +83,9 @@ final class EditorHarness {
                 requests.count += 1
                 requests.texts.append(request.text)
                 return Task {
-                    if providerDelay > .zero { try? await Task.sleep(for: providerDelay) }
+                    await server?.pass()
                     deliver(CompletionEngine.complete(request, schema: completionSchema))
+                    requests.answered += 1
                 }
             }
         }
@@ -136,21 +178,22 @@ final class EditorHarness {
     }
 
     /// Waits until the popup lists exactly `labels`.
-    func waitForCompletions(_ labels: [String], within timeout: Duration = .seconds(2)) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while coordinator.visibleCompletions?.map(\.label) != labels, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+    func waitForCompletions(_ labels: [String], sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let listed = try await eventually { self.listedLabels == labels }
+        #expect(listed, "the popup lists \(listedLabels ?? []) instead", sourceLocation: sourceLocation)
     }
 
-    /// Labels of the completion popup once it shows something, `nil` if it stays hidden.
-    func shownCompletions(within timeout: Duration = .seconds(2)) async throws -> [String]? {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if let items = coordinator.visibleCompletions { return items.map(\.label) }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return nil
+    /// Labels of the completion popup once it shows something, `nil` if it never does.
+    func shownCompletions() async throws -> [String]? {
+        _ = try await eventually { self.listedLabels != nil }
+        return listedLabels
+    }
+
+    /// The labels listed once the provider has answered everything it was asked; what does not open then does not open.
+    func completionsOnceAnswered(sourceLocation: SourceLocation = #_sourceLocation) async throws -> [String]? {
+        let answered = try await eventually { self.completionRequests.answered == self.completionRequests.count }
+        #expect(answered && completionRequests.count > 0, sourceLocation: sourceLocation)
+        return listedLabels
     }
 }
 
