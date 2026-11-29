@@ -42,7 +42,7 @@ extension CandidateCollector {
     }
 
     /// The tables of the other loaded databases, with their databases.
-    mutating func addQualifiedTables(_ role: CompletionPosition.TableRole, relevance: Int, _ writer: TableWriter) {
+    mutating func addQualifiedTables(_ role: CompletionPosition.TableRole, relevance: Int, _ writer: TableWriter, isExtra: Bool = false) {
         let current = schema.currentDatabase?.lowercased()
         let minimumPrefix = context.isWidened || current == nil ? 0 : 3
         for (key, index) in schema.indexes.sorted(by: { $0.key < $1.key }) where key != current {
@@ -51,6 +51,7 @@ extension CandidateCollector {
                 var part = CompletionPart(segment, relevance: isSystem ? relevance - 1 : relevance)
                 part.minimumPrefix = minimumPrefix
                 part.bestMatch = .laterWord
+                part.isExtra = isExtra
                 part.labelPrefix = index.database + "."
                 part.finish = { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item, in: index.database) }
                 parts.append(part)

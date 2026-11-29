@@ -95,6 +95,96 @@ struct CompletionCandidatesTests {
         #expect(Self.item("SELECT cou|, sum(total) FROM orders", "count") != nil, "calls after the cursor count too")
     }
 
+    // MARK: Typed in full
+
+    /// Columns that start with, or are, words of the grammar.
+    static let wordy: SchemaSnapshot = {
+        let names = ["nullable", "true_up", "default_city", "current_date_utc", "order_no", "or_else", "interval", "date", "case_no", "x"]
+        let columns = names.map { CompletionFixture.column($0) }
+        let outside = ["case", "count", "distinct_id", "quantity"].map { CompletionFixture.column($0) }
+        return SchemaSnapshot(currentDatabase: "shop", databases: ["shop", "ads"],
+                              objectsByDatabase: ["shop": CompletionFixture.objects(.table, "t", "other"),
+                                                  "ads": CompletionFixture.objects(.table, "t_log", "x", "status")],
+                              columnsByTable: [TableKey(database: "shop", table: "t"): columns, TableKey(database: "shop", table: "other"): outside])
+    }()
+
+    static let typedInFull = [
+        ("UPDATE t SET x = null|", "NULL"), ("UPDATE t SET x = default|", "DEFAULT"), ("UPDATE t SET x = current_date|", "CURRENT_DATE"),
+        ("SELECT * FROM t WHERE x = true|", "TRUE"), ("SELECT * FROM t WHERE x IN (1, null|)", "NULL"),
+        ("SELECT case| FROM t", "CASE"), ("SELECT * FROM t WHERE x IN (SELECT x FROM t) or|", "OR"),
+        ("SELECT * FROM t ORDER BY x desc|", "DESC"), ("INSERT INTO t (x) VALUES (default|)", "DEFAULT"),
+        ("INSERT INTO t (x) VALUES (null|)", "NULL"), ("select * from t where x = null|", "null"),
+    ]
+
+    @Test func aWordOfTheGrammarTypedInFullComesFirst() {
+        for (text, expected) in Self.typedInFull {
+            let first = Self.complete(text, schema: Self.wordy).items.first
+            #expect(first?.label == expected && first?.kind == .keyword, "\(text): \(String(describing: first?.label))")
+        }
+        #expect(Self.labels("UPDATE t SET x = nul|", schema: Self.wordy).first == "nullable", "until it is typed in full")
+        #expect(Self.labels("UPDATE t SET x = null|", schema: Self.wordy).prefix(2) == ["NULL", "nullable"], "the longer name comes next")
+        #expect(Self.labels("UPDATE t SET x = nulla|", schema: Self.wordy) == ["nullable"])
+    }
+
+    @Test func aColumnBeatsTheKeywordOrFunctionOfItsName() {
+        let interval = Self.complete("SELECT * FROM t WHERE interval|", schema: Self.wordy).items
+        #expect(interval.prefix(2).map(\.kind) == [.column, .keyword])
+        #expect(interval.first?.insertText == "`interval`")
+        let date = Self.complete("SELECT date| FROM t", schema: Self.wordy).items
+        #expect(date.prefix(2).map(\.kind) == [.column, .function])
+    }
+
+    @Test func narrowingKeepsWhatIsTypedInFullFirst() throws {
+        let start = "UPDATE t SET x = "
+        let opened = Self.complete(start + "|", schema: Self.wordy)
+        func first(_ typed: String) throws -> String? {
+            let text = (start + typed) as NSString
+            return try #require(opened.narrowed(in: text, cursor: text.length)).items.first?.label
+        }
+        // Letter by letter, one too many, then Backspace.
+        for (typed, expected) in [("n", "nullable"), ("nu", "nullable"), ("nul", "nullable"), ("null", "NULL"), ("nulla", "nullable"), ("null", "NULL"), ("nul", "nullable")] {
+            #expect(try first(typed) == expected, "\(typed)")
+        }
+        #expect(try first("DATE") == "date", "the column, as before")
+    }
+
+    @Test func aTableTypedInFullIsNotReplacedByItsJoin() {
+        let items = Self.complete("SELECT * FROM orders o JOIN customers|").items
+        #expect(items.first?.kind == .table)
+        #expect(items.first?.insertText == "customers")
+        #expect(items.dropFirst().first?.kind == .snippet)
+        #expect(Self.complete("SELECT * FROM orders o JOIN customer|").items.first?.kind == .snippet)
+    }
+
+    @Test func aWordTypedInFullIsNotReplacedByTheValueOfThatName() {
+        let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop"], objectsByDatabase: ["shop": CompletionFixture.objects(.table, "t")],
+                                    columnsByTable: [TableKey(database: "shop", table: "t"): [CompletionFixture.column("flag", "enum('true','paid')")]])
+        #expect(Self.labels("SELECT * FROM t WHERE flag = true|", schema: schema).first == "TRUE")
+        #expect(Self.labels("SELECT * FROM t WHERE flag = tru|", schema: schema).first == "'true'")
+        #expect(Self.labels("SELECT * FROM t WHERE flag = paid|", schema: schema).first == "'paid'", "nothing else is meant")
+    }
+
+    @Test func columnsOfTablesNotInTheStatementDoNotReplaceWords() {
+        #expect(Self.labels("SELECT case|", schema: Self.wordy).first == "CASE")
+        #expect(Self.labels("SELECT count|", schema: Self.wordy).first == "COUNT")
+        #expect(Self.labels("SELECT distinct|", schema: Self.wordy).first == "DISTINCT")
+        #expect(Self.labels("SELECT quantity|", schema: Self.wordy).first == "quantity")
+    }
+
+    @Test func whatDoesNotFitNeverComesFirst() {
+        // Names of other databases match behind those that need no qualifier, also when typed in full.
+        #expect(Self.labels("SELECT * FROM t|", schema: Self.wordy, invocation: 2).first == "t")
+        let order = Self.complete("SELECT * FROM t WHERE order|", schema: Self.wordy, invocation: 2).items
+        #expect(order.first?.label == "order_no", "ORDER is no operand, however much was asked for")
+        #expect(order.contains { $0.label == "ORDER" && $0.kind == .keyword })
+        #expect(Self.labels("SELECT * FROM t WHERE or|", schema: Self.wordy, invocation: 2).first == "or_else")
+        #expect(Self.labels("SELECT * FROM t WHERE or|", schema: Self.wordy).contains("OR") == false)
+        let status = Self.complete("SELECT * FROM orders WHERE sum|", invocation: 2).items
+        #expect(status.first?.label == "SUM", "nothing that fits: it is what was asked for")
+        let table = Self.complete("SELECT * FROM orders WHERE order_items|", invocation: 2).items
+        #expect(table.first?.kind == .table, "a table to qualify with, when nothing else matches")
+    }
+
     // MARK: Contract of an item
 
     @Test func functionsGoInWithTheirParentheses() {
