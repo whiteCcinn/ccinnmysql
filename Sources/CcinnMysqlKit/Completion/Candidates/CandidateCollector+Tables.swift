@@ -80,9 +80,9 @@ extension CandidateCollector {
         return TableWriter(context: context, taken: addsAliases ? takenNames : nil)
     }
 
-    /// Nothing after the name is its alias or condition already.
+    /// The grammar takes an alias right after the name, and there is none yet.
     private var acceptsAlias: Bool {
-        if sourceAtCursor?.alias != nil { return false }
+        if sourceAtCursor?.alias != nil || followsWord(in: ["TABLE", "OF"]) { return false }
         guard let next = context.nextToken else { return true }
         switch next.kind {
         case .identifier, .quotedIdentifier, .string:
@@ -90,12 +90,19 @@ extension CandidateCollector {
         case .keyword:
             // A word that may be a name is taken for an alias.
             let word = context.lexer.text(of: next).uppercased()
-            return SQLKeywords.reserved.contains(word) && !["AS", "ON", "USING"].contains(word)
+            return SQLKeywords.reserved.contains(word) && !["AS", "ON", "USING", "PARTITION"].contains(word)
         case .punctuation:
             return !context.isPunctuation(next, 0x2E) && !context.isPunctuation(next, 0x28)
         case .number, .comment, .executableComment, .operator, .variable:
             return true
         }
+    }
+
+    /// `TABLE orders`, `FOR UPDATE OF orders`: no alias goes with these.
+    private func followsWord(in words: Set<String>) -> Bool {
+        let index = context.tokenIndex(at: context.cursor) - 1
+        guard context.tokens.indices.contains(index), CompletionEngine.isName(context.tokens[index]) else { return false }
+        return words.contains(context.lexer.text(of: context.tokens[index]).uppercased())
     }
 
     /// The source whose name is being completed.

@@ -19,6 +19,23 @@ struct CompletionDetailsTests {
 
     private static func snippets(_ text: String) -> [String] { CompletionCandidatesTests.snippets(text) }
 
+    @Test func namesWithoutLettersAreNotOffered() {
+        for text in ["SELECT | FROM ``", "SELECT * FROM `` WHERE |", "SELECT * FROM orders ORDER BY |"] {
+            #expect(Self.complete(text, invocation: 2).items.allSatisfy { !$0.label.isEmpty && !$0.insertText.isEmpty }, "\(text)")
+        }
+        #expect(Self.complete("SELECT `` AS a, `` FROM orders GROUP BY |").items.allSatisfy { !$0.label.isEmpty })
+    }
+
+    @Test func aliasesAreAddedOnlyWhereTheGrammarTakesThem() {
+        let options = CompletionOptions(addsTableAliases: true)
+        #expect(Self.item("TABLE ord|", "orders", options: options)?.insertText == "orders")
+        #expect(Self.item("SELECT * FROM orders UNION TABLE ord|", "orders", options: options)?.insertText == "orders")
+        #expect(Self.item("SELECT * FROM ord| PARTITION (p0)", "orders", options: options)?.insertText == "orders")
+        #expect(Self.item("SELECT * FROM orders o FOR UPDATE OF ord|", "orders", options: options)?.insertText == "orders")
+        #expect(Self.item("SELECT * FROM ord| FORCE INDEX (i)", "orders", options: options)?.insertText == "orders o")
+        #expect(Self.snippets("SELECT * FROM orders o JOIN cus| PARTITION (p0)").isEmpty)
+    }
+
     @Test func equalNaturalOrderIsDecidedByTheName() {
         let names = ["t1", "t01", "t001", "t0001"]
         var orders = Set<[String]>()

@@ -89,6 +89,8 @@ struct CandidateCollector {
     // MARK: Building blocks
 
     mutating func add(_ item: CompletionItem, matching part: Range<Int>? = nil) {
+        // `` `` `` names nothing.
+        guard !item.label.isEmpty else { return }
         own.append(CompletionCandidate(item, matchedPart: part))
     }
 
