@@ -145,7 +145,8 @@ final class SQLTabModel {
     }
     var selection = NSRange(location: 0, length: 0)
     private(set) var database: String? {
-        didSet { if database != oldValue { workspace.completionContextDidChange() } }
+        // A statement can end after the tab and its window are closed, when the workspace may be gone.
+        didSet { if database != oldValue, !isClosed { workspace.completionContextDidChange() } }
     }
     private(set) var isInTransaction = false
     var outcomes: [StatementOutcome] = []
@@ -172,6 +173,7 @@ final class SQLTabModel {
     private let session: SQLSession
     private var runTask: Task<Void, Never>?
     private var stopRequested = false
+    @ObservationIgnored private var isClosed = false
     private var lintTask: Task<Void, Never>?
     private var editorEditPending = false
     /// How this tab's session lexes SQL (sql_mode NO_BACKSLASH_ESCAPES and ANSI_QUOTES): read from the server when the
@@ -564,7 +566,7 @@ final class SQLTabModel {
         }
         outcome.isRunning = false
         await workspace.history.append(historyEntry)
-        workspace.completionUsage.historyDidChange()
+        if !isClosed { workspace.completionUsage.historyDidChange() }
         await refreshLexingMode(after: sql)
         return outcome.errorMessage == nil
     }
@@ -781,6 +783,7 @@ final class SQLTabModel {
     }
 
     func close() {
+        isClosed = true
         runTask?.cancel()
         lintTask?.cancel()
         formatting.cancel()

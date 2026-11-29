@@ -26,6 +26,8 @@ actor CompletionSchemaServer {
     private(set) var mostColumnQueriesInFlight = 0
     private var columnError: (any Error)?
     private var foreignKeyError: (any Error)?
+    /// A cancelled query's answer arrives all the same: it was already on its way.
+    private var answersCancelledQueries = false
     private var holds: (@Sendable (ColumnQuery) -> Bool)?
     private var held: [(query: ColumnQuery, gate: CheckedContinuation<Void, Never>)] = []
 
@@ -46,6 +48,7 @@ actor CompletionSchemaServer {
     /// Column queries that match wait for `release`.
     func hold(_ matching: @escaping @Sendable (ColumnQuery) -> Bool = { _ in true }) { holds = matching }
     func stopHolding() { holds = nil }
+    func answerCancelledQueries() { answersCancelledQueries = true }
 
     var heldQueries: [ColumnQuery] { held.map(\.query) }
 
@@ -75,7 +78,7 @@ actor CompletionSchemaServer {
         if holds?(query) == true {
             await withCheckedContinuation { gate in held.append((query, gate)) }
         }
-        if Task.isCancelled { throw MySQLError.cancelled() }
+        if Task.isCancelled, !answersCancelledQueries { throw MySQLError.cancelled() }
         if let error { throw error }
         return answer
     }

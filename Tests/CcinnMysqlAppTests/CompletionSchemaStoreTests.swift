@@ -167,9 +167,11 @@ struct CompletionSchemaRequestTests {
     }
 
     // Closing the window, then connecting again: the old window's late answers go nowhere.
-    @Test func nothingArrivesAfterStop() async {
+    @Test(arguments: [false, true])
+    func nothingArrivesAfterStop(theServerAnswersAnyway: Bool) async {
         let harness = harness()
         harness.publish("shop")
+        if theServerAnswersAnyway { await server.answerCancelledQueries() }
         await server.hold()
         let loading = harness.store.load(columns: [key("orders")], databases: [])
         #expect(await harness.eventually { await !server.heldQueries.isEmpty })
@@ -509,8 +511,10 @@ struct CompletionPreloadTests {
         #expect(await server.columnQueries.count == 1)
     }
 
-    @Test func stoppingCancelsTheRunningQuery() async {
+    @Test(arguments: [false, true])
+    func stoppingCancelsTheRunningQuery(theServerAnswersAnyway: Bool) async {
         let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(1_000)])
+        if theServerAnswersAnyway { await server.answerCancelledQueries() }
         let harness = harness(server)
         harness.list((0..<1_000).map { "t\($0)" }, in: "shop")
         harness.publish("shop")
