@@ -701,7 +701,7 @@ final class SQLTabModel {
         let preferences = CompletionPreferences.current
         guard request.invocation > 0 || preferences.suggestsWhileTyping else { return nil }
         let options = preferences.options(lexingMode: effectiveLexingMode, usage: workspace.completionUsage.usage)
-        return completionSource.complete(request, in: database, options: options, deliver: deliver)
+        return completionSource.complete(request, in: { [weak self] in self?.database }, options: options, deliver: deliver)
     }
 
     /// The editor inserted `item` from a completion list.

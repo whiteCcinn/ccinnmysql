@@ -670,6 +670,28 @@ struct CompletionOldColumnsTests {
         #expect(await harness.eventually { harness.columns("shop", "orders") == ["id", "paid_at"] })
     }
 
+    @Test func oldColumnsThatAreRefusedDoNotKeepOthersOld() async {
+        await server.set("leads", [column("id")], in: "crm")
+        let harness = await harness()
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        await harness.store.load(columns: [key("leads", in: "crm")], databases: []).value
+        await server.set("leads", [column("id"), column("new", 2)], in: "crm")
+        harness.store.focus(on: nil, text: "")
+        // `crm` sorts before `shop`.
+        await server.refuseColumns { $0.database == "crm" }
+        harness.now += SchemaCachePolicy.maxAge + 100
+        harness.store.requested(in: nil)
+        #expect(await harness.eventually { harness.columns("shop", "orders") == ["id", "paid_at"] })
+        await harness.settle()
+        let asked = await server.columnQueries.filter { $0.database == "crm" }.count
+        harness.now += 31
+        harness.store.requested(in: nil)
+        await harness.settle()
+        #expect(await server.columnQueries.filter { $0.database == "crm" }.count == asked, "not again within a minute")
+        #expect(harness.columns("crm", "leads") == ["id"])
+    }
+
     @Test func nothingReloadsAfterTheWindowClosed() async {
         let harness = await harness()
         harness.store.stop()
@@ -843,6 +865,45 @@ struct CompletionPreloadTests {
         harness.now += SchemaCachePolicy.failureBackoff + 1
         harness.store.requested(in: "shop")
         #expect(await harness.eventually { harness.columns("shop", "t999") != nil })
+    }
+
+    // One table the server cannot describe must not keep those after it from loading, minute after minute.
+    @Test func aBatchRefusedForGoodIsSkipped() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(700)])
+        let harness = harness(server)
+        harness.list((0..<700).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.refuseColumns { $0.tables.contains("t5") && $0.tables.count > 1 }
+        harness.store.focus(on: "shop", text: "")
+        for _ in 0..<3 {
+            await harness.settle()
+            harness.now += SchemaCachePolicy.failureBackoff + 31
+            harness.store.requested(in: "shop")
+        }
+        #expect(await harness.eventually { harness.columns("shop", "t699") != nil })
+        await harness.settle()
+        #expect(harness.store.snapshot(currentDatabase: "shop").columnsByTable.count == 500)
+        #expect(await server.columnQueries.filter { $0.tables.contains("t5") }.count == 1, "and it is not asked for every minute")
+        // A request for one of its tables is a question of its own.
+        await harness.store.load(columns: [key("t6")], databases: []).value
+        #expect(harness.columns("shop", "t6") != nil)
+    }
+
+    @Test func aServerThatRefusesEverythingIsAskedLittle() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(2_000)])
+        let harness = harness(server)
+        harness.list((0..<2_000).map { "t\($0)" }, in: "shop")
+        harness.publish("shop")
+        await server.refuseColumns(refusal)
+        harness.store.focus(on: "shop", text: "")
+        await harness.settle()
+        for _ in 0..<5 { harness.store.requested(in: "shop") }
+        await harness.settle()
+        #expect(await server.columnQueries.count == 2, "two in a row tell")
+        await server.refuseColumns(nil)
+        harness.now += SchemaCachePolicy.failureBackoff + 1
+        harness.store.requested(in: "shop")
+        #expect(await harness.eventually { harness.columns("shop", "t1999") != nil }, "tried again a minute later")
     }
 
     @Test func refusedForeignKeysDoNotStopTheColumns() async {

@@ -29,7 +29,7 @@ struct SQLCompletionSourceTests {
     private func ask(_ text: String, _ harness: CompletionSchemaHarness, _ deliveries: Deliveries, options: CompletionOptions = CompletionOptions())
         -> Task<Void, Never>? {
         let request = CompletionRequest(text: text, cursor: text.utf16.count)
-        return SQLCompletionSource(schema: harness.store).complete(request, in: "shop", options: options) { deliveries.results.append($0) }
+        return SQLCompletionSource(schema: harness.store).complete(request, in: { "shop" }, options: options) { deliveries.results.append($0) }
     }
 
     @Test func aShortRequestIsAnsweredBeforeItReturns() {
@@ -86,6 +86,70 @@ struct SQLCompletionSourceTests {
         await task.value
         #expect(await harness.eventually { harness.columns("shop", "orders") != nil })
         #expect(deliveries.results.count == 1)
+    }
+
+    /// The tab's database, which a USE changes while a request is in flight.
+    private final class Tab { var database: String? = "shop" }
+
+    private func movingHarness() async -> CompletionSchemaHarness {
+        await server.set("orders", [column("id"), column("only_in_crm", 2)], in: "crm")
+        let harness = harness()
+        harness.list(["orders"], in: "crm")
+        harness.publish("crm")
+        return harness
+    }
+
+    @Test func aUseThatEndsMeanwhileIsFollowed() async throws {
+        let harness = await movingHarness()
+        await server.hold()
+        let tab = Tab()
+        let deliveries = Deliveries()
+        let text = "SELECT * FROM orders o WHERE o."
+        let request = CompletionRequest(text: text, cursor: text.utf16.count)
+        let task = try #require(SQLCompletionSource(schema: harness.store).complete(request, in: { tab.database }, options: CompletionOptions()) {
+            deliveries.results.append($0)
+        })
+        #expect(await harness.eventually { await !server.heldQueries.isEmpty })
+        tab.database = "crm"
+        let before = deliveries.results.count
+        await server.stopHolding()
+        await server.release()
+        await task.value
+        let later = deliveries.labels.dropFirst(before)
+        #expect(later.last?.contains("only_in_crm") == true, "what the new database has")
+        #expect(!later.contains { $0.contains("total") }, "nothing of the old one any more")
+    }
+
+    @Test func aUseThatEndsWhileALongRequestIsAnswered() async {
+        let harness = await movingHarness()
+        await harness.store.load(columns: [key("orders")], databases: [], in: "shop").value
+        await harness.store.load(columns: [key("orders", in: "crm")], databases: [], in: "crm").value
+        let tab = Tab()
+        let deliveries = Deliveries()
+        let text = "SELECT '" + String(repeating: "a", count: SQLCompletionSource.synchronousLimit) + "' FROM orders o WHERE o."
+        let request = CompletionRequest(text: text, cursor: text.utf16.count)
+        let task = SQLCompletionSource(schema: harness.store).complete(request, in: { tab.database }, options: CompletionOptions()) {
+            deliveries.results.append($0)
+        }
+        tab.database = "crm"
+        await task?.value
+        #expect(deliveries.results.count == 1)
+        #expect(deliveries.labels.last?.contains("only_in_crm") == true)
+    }
+
+    @Test func aDatabaseThatKeepsChangingEndsTheRequest() async {
+        let harness = await movingHarness()
+        let tab = Tab()
+        let deliveries = Deliveries()
+        var asked = 0
+        let text = "SELECT * FROM nowhere n WHERE n."
+        let task = SQLCompletionSource(schema: harness.store).complete(CompletionRequest(text: text, cursor: text.utf16.count), in: {
+            asked += 1
+            return asked.isMultiple(of: 2) ? "crm" : "shop"
+        }, options: CompletionOptions()) { deliveries.results.append($0) }
+        await task?.value
+        #expect(deliveries.results.count <= 4)
+        _ = tab
     }
 
     @Test func aCancelledLongRequestDeliversNothing() async {

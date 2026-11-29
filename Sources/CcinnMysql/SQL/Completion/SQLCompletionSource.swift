@@ -8,30 +8,66 @@ struct SQLCompletionSource {
     /// longer ones off the main actor.
     static let synchronousLimit = 20_000
 
+    /// Answers to one request at most: what one misses can show what the next misses, and the tab's database can change.
+    private static let maxAnswers = 4
+
     let schema: CompletionSchemaStore
 
+    /// One answer, what it was made from, and the loading of what it missed.
+    private struct Answer {
+        let result: CompletionResult
+        let database: String?
+        let version: UInt64
+        let loading: Task<Void, Never>?
+    }
+
     /// Delivers what the loaded schema allows, starts loading what it misses, and delivers again if that changed
-    /// anything before the returned task was cancelled. Loading goes on when it is: the next request wants it too.
-    func complete(_ request: CompletionRequest, in database: String?, options: CompletionOptions,
+    /// anything, or the tab's database (`current`) did, before the returned task was cancelled. Loading goes on when it
+    /// is: the next request wants it too.
+    func complete(_ request: CompletionRequest, in current: @escaping @MainActor () -> String?, options: CompletionOptions,
                   deliver: @escaping @MainActor (CompletionResult) -> Void) -> Task<Void, Never>? {
-        let version = schema.version
-        let snapshot = schema.snapshot(currentDatabase: database)
         guard request.text.utf16.count > Self.synchronousLimit else {
-            let first = CompletionEngine.complete(request, schema: snapshot, options: options)
-            let loading = loadMissing(of: first, request, in: database, mode: options.lexingMode)
-            deliver(first)
-            guard let loading else { return nil }
-            return Task { await deliverAgain(request, in: database, options: options, unless: version, after: loading, deliver: deliver) }
+            let first = answer(request, in: current(), options: options)
+            deliver(first.result)
+            guard first.loading != nil else { return nil }
+            return Task { await follow(first, to: request, in: current, options: options, deliver: deliver) }
         }
         return Task {
-            let first = await Self.complete(request, schema: snapshot, options: options)
-            // A cancelled request's tables are still about to be needed.
-            let loading = loadMissing(of: first, request, in: database, mode: options.lexingMode)
+            let first = await answerLater(request, in: current(), options: options)
             guard !Task.isCancelled else { return }
-            deliver(first)
-            guard let loading else { return }
-            await deliverAgain(request, in: database, options: options, unless: version, after: loading, deliver: deliver)
+            if first.database == current() { deliver(first.result) }
+            await follow(first, to: request, in: current, options: options, deliver: deliver)
         }
+    }
+
+    /// Answers again while the tab's database is another one, or what the last answer missed has loaded.
+    private func follow(_ first: Answer, to request: CompletionRequest, in current: @MainActor () -> String?, options: CompletionOptions,
+                        deliver: @MainActor (CompletionResult) -> Void) async {
+        var last = first
+        for _ in 1..<Self.maxAnswers {
+            await last.loading?.value
+            let database = current()
+            guard !Task.isCancelled, database != last.database || (last.loading != nil && schema.version != last.version) else { return }
+            last = request.text.utf16.count > Self.synchronousLimit
+                ? await answerLater(request, in: database, options: options)
+                : answer(request, in: database, options: options)
+            guard !Task.isCancelled else { return }
+            if last.database == current() { deliver(last.result) }
+        }
+    }
+
+    private func answer(_ request: CompletionRequest, in database: String?, options: CompletionOptions) -> Answer {
+        let version = schema.version
+        let result = CompletionEngine.complete(request, schema: schema.snapshot(currentDatabase: database), options: options)
+        return Answer(result: result, database: database, version: version, loading: loadMissing(of: result, request, in: database, options))
+    }
+
+    /// Off the main actor.
+    private func answerLater(_ request: CompletionRequest, in database: String?, options: CompletionOptions) async -> Answer {
+        let version = schema.version
+        let result = await Self.complete(request, schema: schema.snapshot(currentDatabase: database), options: options)
+        // A cancelled request's tables are still about to be needed.
+        return Answer(result: result, database: database, version: version, loading: loadMissing(of: result, request, in: database, options))
     }
 
     /// An item was accepted: the columns of a table are wanted next.
@@ -41,23 +77,11 @@ struct SQLCompletionSource {
         schema.load(columns: mentioned.tables.filter { schema.isListed($0) }, databases: [], in: database)
     }
 
-    private func loadMissing(of result: CompletionResult, _ request: CompletionRequest, in database: String?, mode: SQLLexingMode)
+    private func loadMissing(of result: CompletionResult, _ request: CompletionRequest, in database: String?, _ options: CompletionOptions)
         -> Task<Void, Never>? {
-        schema.requested(in: database, text: request.text, mode: mode)
+        schema.requested(in: database, text: request.text, mode: options.lexingMode)
         guard result.needsMoreSchema else { return nil }
         return schema.load(columns: result.missingColumns, databases: result.missingDatabases, in: database)
-    }
-
-    private func deliverAgain(_ request: CompletionRequest, in database: String?, options: CompletionOptions, unless version: UInt64,
-                              after loading: Task<Void, Never>, deliver: @MainActor (CompletionResult) -> Void) async {
-        await loading.value
-        guard !Task.isCancelled, schema.version != version else { return }
-        let snapshot = schema.snapshot(currentDatabase: database)
-        let again = request.text.utf16.count > Self.synchronousLimit
-            ? await Self.complete(request, schema: snapshot, options: options)
-            : CompletionEngine.complete(request, schema: snapshot, options: options)
-        guard !Task.isCancelled else { return }
-        deliver(again)
     }
 
     /// Runs the (pure) engine off the main actor.

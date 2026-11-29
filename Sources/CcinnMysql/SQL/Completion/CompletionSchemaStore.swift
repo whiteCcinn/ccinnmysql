@@ -512,19 +512,23 @@ final class CompletionSchemaStore {
         }
     }
 
-    /// Columns older than `SchemaCachePolicy.maxAge`. After a failure what is cached stays, and none of it is asked for
-    /// again within a minute.
+    /// Columns older than `SchemaCachePolicy.maxAge`, database by database. What could not be read again stays cached, and
+    /// is not asked for again for a while.
     private func reloadOldColumns(piece: UInt64) async {
-        let old = Array(columns.stale(now: now()))
-        let epoch = columns.epoch
-        do {
-            for (cacheName, keys) in Dictionary(grouping: old, by: \.database).sorted(by: { $0.key < $1.key }) {
-                let database = databases.database(ofCacheName: cacheName)
+        let old = columns.stale(now: now())
+        for (cacheName, keys) in Dictionary(grouping: old, by: \.database).sorted(by: { $0.key < $1.key }) {
+            let database = databases.database(ofCacheName: cacheName)
+            let epoch = columns.epoch
+            do {
                 try await loadBatches(serverNames(of: keys.map(\.table), in: database), of: database, piece: piece)
+                guard background.isCurrent(piece) else { return }
+                columns.recordFailure(columns.stale(now: now()).intersection(keys), .refused, startedAt: epoch, now: now())
+            } catch {
+                guard !isStopped, !error.isCancellation else { return }
+                let reason = failure(error).reason
+                columns.recordFailure(columns.stale(now: now()).intersection(keys), reason, startedAt: epoch, now: now())
+                if !error.isServerRefusal { return }
             }
-        } catch {
-            guard !isStopped, !error.isCancellation else { return }
-            columns.recordFailure(columns.stale(now: now()).intersection(old), failure(error).reason, startedAt: epoch, now: now())
         }
     }
 
@@ -540,11 +544,25 @@ final class CompletionSchemaStore {
         }.value
     }
 
+    /// A batch the server refuses (one table it cannot describe) is skipped; two in a row, or nothing but refusals, mean
+    /// that it refuses the question.
     private func loadBatches(_ tables: [String], of database: String, piece: UInt64) async throws {
+        var refusals = 0
+        var refusal: (any Error)?
+        var answers = 0
         for batch in ColumnPreloadPlan.batches(of: tables) {
             guard await mayContinue(piece) else { return }
-            try await loadBatch(batch, of: database)
+            do {
+                try await loadBatch(batch, of: database)
+                answers += 1
+                refusals = 0
+            } catch where error.isServerRefusal {
+                refusals += 1
+                refusal = error
+                if refusals == 2 { throw error }
+            }
         }
+        if answers == 0, let refusal { throw refusal }
     }
 
     /// Before each background query: requests' queries go first, and the server gets a moment. `false` once this piece of
