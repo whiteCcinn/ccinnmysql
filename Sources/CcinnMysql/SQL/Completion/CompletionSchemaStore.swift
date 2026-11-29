@@ -600,7 +600,11 @@ final class CompletionSchemaStore {
     /// work is over.
     private func mayContinue(_ piece: UInt64) async -> Bool {
         if loader.opensTableFiles, background.isCurrent(piece) { await pause(Self.tableFilePause) }
-        while background.isCurrent(piece), let load = columnLoads.values.first { await load.task.value }
+        while background.isCurrent(piece), let (slot, load) = columnLoads.first {
+            await load.task.value
+            // Ended, whatever became of its entry: waiting for it again would never end.
+            if columnLoads[slot]?.id == load.id { columnLoads[slot] = nil }
+        }
         return background.isCurrent(piece) && !isStopped
     }
 

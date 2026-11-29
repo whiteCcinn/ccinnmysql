@@ -139,17 +139,16 @@ struct SQLCompletionSourceTests {
 
     @Test func aDatabaseThatKeepsChangingEndsTheRequest() async {
         let harness = await movingHarness()
-        let tab = Tab()
         let deliveries = Deliveries()
         var asked = 0
         let text = "SELECT * FROM nowhere n WHERE n."
         let task = SQLCompletionSource(schema: harness.store).complete(CompletionRequest(text: text, cursor: text.utf16.count), in: {
             asked += 1
-            return asked.isMultiple(of: 2) ? "crm" : "shop"
+            return "database \(asked)" // another one each time it is looked at
         }, options: CompletionOptions()) { deliveries.results.append($0) }
         await task?.value
-        #expect(deliveries.results.count <= 4)
-        _ = tab
+        #expect(asked <= 10)
+        #expect(deliveries.results.count == 1, "nothing for a database the tab has left")
     }
 
     @Test func aCancelledLongRequestDeliversNothing() async {
