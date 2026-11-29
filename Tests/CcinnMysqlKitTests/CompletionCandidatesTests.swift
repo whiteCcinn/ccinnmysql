@@ -785,6 +785,17 @@ struct CompletionCandidatesTests {
         #expect(Self.snippets("INSERT INTO t (|", schema: schema) == ["`order`, `吉隆坡`, `my col`, `a``b`, plain"])
     }
 
+    // MARK: Values outside queries, tables that are no views
+
+    @Test func noAggregatesWhereThereAreNoRows() {
+        for text in ["SET @x = |", "DO |", "CREATE TABLE t (a INT, CHECK (|", "CREATE FUNCTION f() RETURNS INT RETURN |"] {
+            let labels = Set(Self.labels(text))
+            #expect(labels.contains("CONCAT") && labels.isDisjoint(with: ["SUM", "COUNT", "ROW_NUMBER"]), "\(text)")
+        }
+        #expect(Self.labels("SET @x = (SELECT |").contains("SUM"))
+        #expect(Self.labels("SET @x = su|", invocation: 2).contains("SUM"), "asked twice, everything is offered")
+    }
+
     // MARK: Names of the query's own tables
 
     @Test func lockedAndDeletedTablesAreThoseOfTheQuery() {
