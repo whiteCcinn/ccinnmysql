@@ -17,7 +17,16 @@ struct CompletionRoutineTests {
             "WHILE 1 DO SET @x = REPEAT('a', 2); END WHILE; SET @y = OLD.|",
             "SET @x = (SELECT CASE WHEN 1 THEN IF(1, 2, 3) ELSE REPEAT('a', 2) END); SET @y = NEW.|; END",
             "SET @x = 1; UPDATE customers c SET c.city = NEW.| WHERE c.id = 1; END",
+            "l: LOOP IF 1 THEN LEAVE l; END IF; END LOOP; SET @y = NEW.|; END", "SET @x = OLD.end; SET @y = NEW.|; END",
         ] {
+            #expect(CompletionCandidatesTests.columns(header + body).sorted() == columns.sorted(), "\(body)")
+        }
+    }
+
+    @Test func aBodyWithoutBegin() {
+        let header = "CREATE DEFINER = a@localhost TRIGGER t BEFORE UPDATE ON orders FOR EACH ROW "
+        let columns: [String] = CompletionCandidatesTests.columns("SELECT | FROM orders")
+        for body in ["IF 1 THEN SET @x = 1; SET NEW.| = 2; END IF", "FOLLOWS other IF 1 THEN SET @x = 1; SET NEW.| = 2; END IF"] {
             #expect(CompletionCandidatesTests.columns(header + body).sorted() == columns.sorted(), "\(body)")
         }
     }
@@ -29,7 +38,7 @@ struct CompletionRoutineTests {
         #expect(CompletionCandidatesTests.columns("SELECT 1; " + trigger + "SELECT | FROM customers; SELECT 2")
             == CompletionCandidatesTests.columns("SELECT | FROM customers"))
         // No body at all, and one that is a single statement.
-        let table = "CREATE TABLE event (a INT); SELECT | FROM customers"
+        let table = "CREATE TABLE event (begin INT); SELECT | FROM customers"
         #expect(CompletionCandidatesTests.columns(table) == CompletionCandidatesTests.columns("SELECT | FROM customers"))
         let single = "CREATE TRIGGER t BEFORE INSERT ON orders FOR EACH ROW SET NEW.id = 1; SELECT | FROM customers"
         #expect(CompletionCandidatesTests.columns(single) == CompletionCandidatesTests.columns("SELECT | FROM customers"))
