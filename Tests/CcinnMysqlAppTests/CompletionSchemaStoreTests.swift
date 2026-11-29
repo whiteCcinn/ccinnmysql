@@ -372,6 +372,27 @@ struct CompletionSchemaChangeTests {
         #expect(harness.store.version == version + 1)
     }
 
+    @Test func aListOfADatabaseNoLongerListedIsNotKept() async {
+        let harness = harness()
+        harness.store.setDatabases(["shop"])
+        harness.list([], in: "crm")
+        harness.publish("crm") // it was on its way
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "crm") == nil)
+        harness.store.setDatabases(["shop", "crm"])
+        harness.list(["leads"], in: "crm")
+        await harness.store.load(columns: [], databases: ["crm"]).value
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "crm")?.map(\.name) == ["leads"])
+    }
+
+    @Test func listsThatArriveBeforeTheDatabasesAreKnownAreKept() async {
+        let harness = CompletionSchemaHarness(server)
+        harness.list(["orders"], in: "shop")
+        harness.publish("shop")
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "shop") != nil)
+        harness.store.setDatabases(["shop"])
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "shop") != nil)
+    }
+
     @Test func foreignKeysAreReadAgainAfterDDL() async {
         let harness = harness()
         harness.store.focus(on: "shop", text: "")

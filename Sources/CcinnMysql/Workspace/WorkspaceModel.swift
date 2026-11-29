@@ -151,9 +151,11 @@ final class WorkspaceModel {
         defer { isLoadingDatabases = false }
         do {
             let loaded = try await client.schemas()
+            guard !isShutDown else { return }
+            let names = loaded.map(\.name)
+            forgetObjects(except: Set(names))
             schemas = loaded
             databasesError = nil
-            let names = loaded.map(\.name)
             if expandedDatabases.isEmpty {
                 let preferred = profile.defaultDatabase.flatMap { name in names.first { $0 == name } }
                     ?? loaded.first { !$0.isSystem }?.name
@@ -164,6 +166,16 @@ final class WorkspaceModel {
             }
         } catch {
             databasesError = describe(error)
+        }
+    }
+
+    /// The lists of databases that are gone, those on their way included.
+    private func forgetObjects(except names: Set<String>) {
+        for database in Set(databaseStates.keys).union(objectLoads.keys) where !names.contains(database) {
+            objectLoadGenerations[database] = nil
+            objectLoads[database]?.cancel()
+            objectLoads[database] = nil
+            databaseStates[database] = nil
         }
     }
 

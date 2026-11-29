@@ -196,7 +196,8 @@ final class CompletionSchemaStore {
     }
 
     func objectsDidLoad(_ objects: CompletionObjectList) {
-        guard !isStopped else { return }
+        // A list still on its way when its database was dropped says nothing about one created in its place.
+        guard !isStopped, databases.all.isEmpty || databases.contains(objects.database) else { return }
         counter &+= 1
         lists[objects.database] = LoadedList(id: counter, objects: objects, loadedAt: now())
         listFailures[objects.database] = nil
