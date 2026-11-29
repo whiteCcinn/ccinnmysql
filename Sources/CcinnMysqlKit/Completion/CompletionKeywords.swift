@@ -40,6 +40,9 @@ enum CompletionKeywords {
     /// Words before an operand that belong to it.
     static let operandPrefixes: Set<String> = words("ALL BINARY DISTINCT DISTINCTROW PRIOR")
 
+    /// Reserved words between operands.
+    static let operatorWords: Set<String> = words("BETWEEN COLLATE DIV IN IS LIKE MOD REGEXP RLIKE")
+
     /// Words that make one literal with the string after them (`DATE '2024-01-01'`); so do character set introducers
     /// (`_utf8mb4'x'`).
     static let literalPrefixes: Set<String> = words("DATE N TIME TIMESTAMP")

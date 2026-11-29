@@ -415,6 +415,72 @@ struct SQLOutlineTests {
         """)
     }
 
+    @Test func aMissingNameOrOperator() {
+        Self.check("""
+        SELECT a FROM t WHERE IN (SELECT id FROM u) AND b = (SELECT MAX(q) FROM w)
+          select t -> a
+          select sub(0) u -> id
+          select sub(0) w -> agg
+        SELECT a FROM t WHERE x (SELECT 1 FROM u) y LIKE 'x' GROUP BY z
+          select t -> a
+          select sub(0) u -> expr
+        SELECT a FROM t JOIN u ON t.x u.y LEFT JOIN v ON v.z = 1 WHERE LIKE 'x' OR b
+          select t, +u, +v -> a
+        SELECT a b c.d, e FROM t x y, u
+          select t x, u -> a:b, c.d, e
+        WITH AS (SELECT a FROM t), s AS (SELECT b FROM u) SELECT * FROM s
+          select s -> * with s=2
+          select cte(0) t -> a
+          select cte(0) u -> b
+        WITH r ( AS (SELECT a FROM t), s (SELECT b FROM u) SELECT * FROM s
+          select s -> * with r[]=1, s=2
+          select cte(0) t -> a
+          select cte(0) u -> b
+        UPDATE t JOIN u ON t.a u.b JOIN v SET t.c = 1 x WHERE d IN (SELECT e FROM w)
+          update t, +u, +v
+          select sub(0) w -> e
+        """)
+    }
+
+    /// Whatever single token is still to be written, the tables written before and after it are there.
+    @Test(arguments: [
+        "SELECT o.id, c.name AS n, COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.id LEFT JOIN items i ON i.order_id = o.id "
+            + "AND i.kind = 1 WHERE o.status = 'x' AND c.city IN (1, 2) GROUP BY o.id, c.name HAVING COUNT(*) > 1 ORDER BY n DESC LIMIT 5",
+        "SELECT a FROM t WHERE id IN (SELECT id FROM u WHERE x = 1 AND y IN (SELECT z FROM v)) AND b = (SELECT MAX(q) FROM w) ORDER BY a",
+        "SELECT d.x, e.y FROM (SELECT a AS x FROM t WHERE b = 1) d JOIN (SELECT c AS y FROM u) e ON d.x = e.y WHERE d.x > 1",
+        "WITH r AS (SELECT a FROM t), s AS (SELECT b FROM u) SELECT r.a, s.b FROM r JOIN s ON r.a = s.b WHERE r.a > 1",
+        "SELECT CASE WHEN a = 1 THEN b ELSE c END AS d, SUM(e) OVER (PARTITION BY f ORDER BY g) h FROM t x JOIN v AS y ON x.a = y.b",
+        "UPDATE orders o JOIN customers c ON c.id = o.cid SET o.a = c.b, o.d = 1 WHERE o.x IN (SELECT y FROM z)",
+        "INSERT INTO t (a, b) SELECT c, d FROM u JOIN v ON u.x = v.y WHERE u.z = 1",
+        "SELECT IF(a = 1, (SELECT b FROM t2), c) FROM t1 JOIN t3 ON k WHERE EXISTS (SELECT 1 FROM t4 WHERE t4.a = t1.a)",
+    ])
+    func aGapKeepsTheOtherTables(query: String) {
+        let introducing: Set<String> = ["SELECT", "FROM", "JOIN", "UPDATE", "INSERT", "INTO", "WITH", "("]
+        let lexer = SQLLexer(query)
+        let all = Self.tables(of: query)
+        for token in lexer.tokens() where !introducing.contains(lexer.text(of: token)) {
+            let gap = NSRange(location: token.range.lowerBound, length: token.range.count)
+            let spaces = String(repeating: " ", count: token.range.count)
+            let unfinished = (query as NSString).replacingCharacters(in: gap, with: spaces)
+            let found = Self.tables(of: unfinished)
+            let expected = all.filter { !$0.overlaps(token.range) }
+            #expect(expected.allSatisfy(found.contains), "\(unfinished)")
+        }
+    }
+
+    /// Where the tables of a statement are named.
+    private static func tables(of text: String) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        for block in outline(of: text).blocks {
+            for source in block.sources {
+                guard case let .table(path) = source.kind else { continue }
+                let length: Int = path.joined(separator: ".").utf16.count
+                ranges.append(source.range.lowerBound..<(source.range.lowerBound + length))
+            }
+        }
+        return ranges
+    }
+
     /// Two statements without a `;` between them: the second is a block of its own, seeing nothing of the first.
     @Test func aMissingSemicolon() {
         Self.check("""

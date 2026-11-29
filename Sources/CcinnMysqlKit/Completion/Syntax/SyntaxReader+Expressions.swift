@@ -368,7 +368,10 @@ extension SyntaxReader {
             state.finishOperand()
             return true
         }
-        return false
+        // `WHERE | IN (SELECT …)`: the operand is still to be written.
+        guard CompletionKeywords.operatorWords.contains(current) else { return false }
+        state.finishOperand()
+        return true
     }
 
     /// `DATE '…'`, `_utf8mb4'…'`.
@@ -412,7 +415,7 @@ extension SyntaxReader {
                 next()
                 return true
             case "(":
-                skipParentheses()
+                readAnything(context.block)
                 return true
             default:
                 return false
@@ -642,8 +645,31 @@ extension SyntaxReader {
             items.openers = []
             if accept(",") { continue }
             if atEnd || word == ")" || endsParentheses { return nil }
-            skipAnything()
+            readAnything(context.block)
         }
+    }
+
+    /// Passes one token that nobody knows. In parentheses, queries are read all the same.
+    mutating func readAnything(_ block: Int) {
+        guard word == "(" else {
+            next()
+            return
+        }
+        var context = ExpressionContext(clause: .other, block: block)
+        context.startsItem = false
+        readParentheses { (reader: inout SyntaxReader) -> Void in reader.readQueryOrList(context) }
+    }
+
+    /// Reads on where a clause ended before something unknown (an operator is missing, a name is), up to a word that can
+    /// end an expression.
+    mutating func readUnknown(_ block: Int, followers: [String]) {
+        let start = index
+        var context = ExpressionContext(clause: .other, block: block)
+        context.startsItem = false
+        context.followers = followers
+        readExpression(context)
+        if index == start { readAnything(block) }
+        offer(.keywords, followers)
     }
 
     /// A query starts here. `VALUES(a)` in an assignment is the function.

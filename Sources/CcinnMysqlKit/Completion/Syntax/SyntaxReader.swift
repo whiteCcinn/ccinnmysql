@@ -197,7 +197,7 @@ struct SyntaxReader {
                     reader.offer(.keywords, followers)
                 } else if reader.accept(",") {
                     reader.offer(slot(names))
-                } else if reader.endsParentheses {
+                } else if reader.endsParentheses || reader.word == "AS" {
                     return
                 } else {
                     reader.skipAnything()
