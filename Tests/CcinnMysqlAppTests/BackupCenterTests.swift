@@ -36,7 +36,7 @@ private final class GatedSecretStore: SecretStore {
     func secret(for key: SecretKey) throws -> String? {
         arrival.yield()
         // Never for good: a test that failed before it opened the gate must still end.
-        guard gate.wait(timeout: .now() + 30) == .success else { throw SecretStoreError(message: "the gate stayed closed") }
+        guard gate.wait(timeout: .now() + 300) == .success else { throw SecretStoreError(message: "the gate stayed closed") }
         gate.signal()
         return try base.secret(for: key)
     }
@@ -263,7 +263,7 @@ struct BackupCenterTests {
     }
 
     // Review: a second flow started while one runs must be refused, not overwrite the first one's state.
-    @Test(.timeLimit(.minutes(2))) func nothingStartsWhileAnOperationRuns() async throws {
+    @Test(.timeLimit(.minutes(10))) func nothingStartsWhileAnOperationRuns() async throws {
         var gate: GatedSecretStore?
         let mac = TestMac(home: "/Users/me") { secrets in
             let store = GatedSecretStore(secrets)

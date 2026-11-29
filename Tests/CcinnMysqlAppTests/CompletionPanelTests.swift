@@ -531,6 +531,11 @@ private final class HostedEditorModel {
     var text = "select "
     var selection = NSRange(location: 7, length: 0)
     var isShown = true
+    /// The text SwiftUI last updated the editor for.
+    @ObservationIgnored private(set) var updatedText: String?
+
+    /// Called by the view's body, which updates the editor in the same turn.
+    func noteUpdate() { updatedText = text }
 }
 
 private struct HostedEditor: View {
@@ -538,6 +543,7 @@ private struct HostedEditor: View {
     let provider: CompletionProvider
 
     var body: some View {
+        let _ = model.noteUpdate()
         if model.isShown {
             SQLEditor(text: $model.text, selection: $model.selection, completionProvider: provider)
         } else {
@@ -547,12 +553,21 @@ private struct HostedEditor: View {
 }
 
 extension CompletionPopupTests {
-    /// Runs the main loop, SwiftUI's updates included: for 200 ms, or until `condition` holds (or that takes too long).
-    private func settle(_ window: NSWindow, until condition: (() -> Bool)? = nil) async throws {
-        for step in 0..<250 {
+    /// Lets SwiftUI and AppKit work until `condition` holds.
+    private func settle(_ window: NSWindow, until condition: () -> Bool) async throws -> Bool {
+        try await eventually {
             window.contentView?.layoutSubtreeIfNeeded()
-            if condition?() ?? (step >= 10) { return }
-            try await Task.sleep(for: .milliseconds(20))
+            return condition()
+        }
+    }
+
+    /// SwiftUI has updated the editor for the text it has now, and everything that started has had its turns.
+    private func catchUp(_ window: NSWindow, _ model: HostedEditorModel, _ textView: SQLTextView) async throws {
+        let updated = try await settle(window) { model.text == textView.string && model.updatedText == textView.string }
+        #expect(updated, "SwiftUI updated the editor for \(textView.string.suffix(20))")
+        for _ in 0..<3 {
+            await Task.yield()
+            window.contentView?.layoutSubtreeIfNeeded()
         }
     }
 
@@ -562,7 +577,7 @@ extension CompletionPopupTests {
 
     /// An editor as the app builds it, and its text view.
     private func hosted(_ text: String, _ provider: @escaping CompletionProvider, height: CGFloat = 300) async throws
-        -> (window: NSWindow, textView: SQLTextView) {
+        -> (window: NSWindow, textView: SQLTextView, model: HostedEditorModel) {
         let model = HostedEditorModel()
         model.text = text
         model.selection = NSRange(location: (text as NSString).length, length: 0)
@@ -571,45 +586,44 @@ extension CompletionPopupTests {
         window.contentView = NSHostingView(rootView: HostedEditor(model: model, provider: provider))
         window.orderFront(nil)
         func find(_ view: NSView) -> SQLTextView? { view as? SQLTextView ?? view.subviews.lazy.compactMap(find).first }
-        try await settle(window) { window.contentView.flatMap(find) != nil }
-        try await settle(window)
+        #expect(try await settle(window) { (window.contentView.flatMap(find)?.visibleRect.height ?? 0) > 0 })
         let textView = try #require(window.contentView.flatMap(find))
         window.makeFirstResponder(textView)
         textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         textView.scrollRangeToVisible(textView.selectedRange())
-        try await settle(window)
-        return (window, textView)
+        try await catchUp(window, model, textView)
+        return (window, textView, model)
     }
 
     // The 100th line makes the ruler wider, which moves the clip view, but nobody resized anything.
     @Test func theRulerWideningRightAfterAKeyKeepsTheList() async throws {
         let script = ScriptedProvider(Self.tables)
-        let (window, textView) = try await hosted(String(repeating: "-- a line\n", count: 98) + "select", script.provider)
+        let (window, textView, model) = try await hosted(String(repeating: "-- a line\n", count: 98) + "select", script.provider)
         defer { window.close() }
         let ruler = try #require(textView.enclosingScrollView?.verticalRulerView)
         let width = ruler.ruleThickness
         textView.insertText("\n", replacementRange: textView.selectedRange())
         textView.insertText("o", replacementRange: textView.selectedRange())
         #expect(panel(of: window) != nil)
-        try await settle(window)
-        #expect(ruler.ruleThickness > width, "the ruler is wider")
+        #expect(try await settle(window) { ruler.ruleThickness > width }, "the ruler is wider")
+        try await catchUp(window, model, textView)
         #expect(panel(of: window) != nil, "and the list still open")
     }
 
     @Test func aScrollerAppearingRightAfterAKeyKeepsTheList() async throws {
         let script = ScriptedProvider(Self.tables)
-        let (window, textView) = try await hosted("select ", script.provider, height: 120)
+        let (window, textView, model) = try await hosted("select ", script.provider, height: 120)
         defer { window.close() }
         let scrollView = try #require(textView.enclosingScrollView)
         scrollView.scrollerStyle = .legacy
-        try await settle(window)
+        scrollView.tile()
         let width = scrollView.contentView.frame.width
         textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: String(repeating: "\n", count: 12))
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
         textView.insertText("o", replacementRange: textView.selectedRange())
         #expect(panel(of: window) != nil)
-        try await settle(window)
-        #expect(scrollView.contentView.frame.width < width, "the scroller takes its room")
+        #expect(try await settle(window) { scrollView.contentView.frame.width < width }, "the scroller takes its room")
+        try await catchUp(window, model, textView)
         #expect(panel(of: window) != nil, "and the list is still open")
     }
 
@@ -622,27 +636,26 @@ extension CompletionPopupTests {
         window.orderFront(nil)
         defer { window.close() }
         func find(_ view: NSView) -> SQLTextView? { view as? SQLTextView ?? view.subviews.lazy.compactMap(find).first }
-        try await settle(window) { window.contentView.flatMap(find) != nil }
+        #expect(try await settle(window) { (window.contentView.flatMap(find)?.visibleRect.height ?? 0) > 0 })
         let textView = try #require(window.contentView.flatMap(find))
         window.makeFirstResponder(textView)
         for key in ["o", "r", "d"] {
             textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
             textView.insertText(key, replacementRange: textView.selectedRange())
             #expect(panel(of: window) != nil)
-            try await settle(window)
+            try await catchUp(window, model, textView)
             #expect(panel(of: window) != nil, "still open once SwiftUI has caught up with \(key)")
         }
         #expect(model.text == "select ord")
         textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(model.text == "select orders")
         #expect(model.selection == NSRange(location: 13, length: 0))
-        try await settle(window)
+        try await catchUp(window, model, textView)
         #expect(textView.string == "select orders")
         textView.insertText(" ", replacementRange: textView.selectedRange())
         textView.insertText("c", replacementRange: textView.selectedRange())
         #expect(panel(of: window) != nil)
         model.isShown = false
-        try await settle(window) { panel(of: window) == nil }
-        #expect(panel(of: window) == nil)
+        #expect(try await settle(window) { panel(of: window) == nil })
     }
 }
