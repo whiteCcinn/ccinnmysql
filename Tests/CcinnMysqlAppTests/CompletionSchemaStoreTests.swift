@@ -283,6 +283,28 @@ struct CompletionSchemaRequestTests {
         #expect(await server.expiredGates == 0)
     }
 
+    // The load's task exists but has not begun when the window closes.
+    @Test func aLoadThatHasNotBegunAsksNothingOfAClosedConnection() async {
+        let harness = harness()
+        harness.publish("shop")
+        let load = harness.store.load(columns: [key("orders")], databases: [])
+        harness.store.stop()
+        await load.value
+        #expect(await server.columnQueries.isEmpty)
+    }
+
+    @Test func aLoadThatHasNotBegunIsNotLeftWaiting() async {
+        let harness = harness()
+        harness.publish("shop")
+        await server.hold()
+        let load = harness.store.load(columns: [key("orders")], databases: [])
+        harness.store.stop()
+        await server.release()
+        await load.value
+        #expect(await server.expiredGates == 0)
+        #expect(await server.columnQueries.isEmpty)
+    }
+
     // Closing the window, then connecting again: the old window's late answers go nowhere.
     @Test(arguments: [false, true])
     func nothingArrivesAfterStop(theServerAnswersAnyway: Bool) async {

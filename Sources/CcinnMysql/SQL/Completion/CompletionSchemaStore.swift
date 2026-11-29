@@ -339,6 +339,8 @@ final class CompletionSchemaStore {
     private func loadColumns(_ asked: DatabaseTables, load id: UInt64) async {
         // By number: the names its database is cached under may change meanwhile.
         defer { columnLoads = columnLoads.filter { $0.value.id != id } }
+        // The window can close between the load being made and its beginning: a closed connection is not asked.
+        guard !isStopped, !Task.isCancelled else { return }
         let epoch = columns.epoch
         let spellings = serverNames(of: asked.keys.map(\.table), in: asked.database)
         do {
