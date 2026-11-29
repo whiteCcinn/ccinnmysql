@@ -558,7 +558,7 @@ final class SQLTextView: NSTextView {
         if edit.replacesText(in: textStorage.mutableString) {
             guard replaceAsOneStep(edit.range, with: edit.replacement, actionName: "Completion") else { return false }
         }
-        select(NSRange(location: max(0, edit.caret), length: 0))
+        select(NSRange(location: edit.caret, length: 0))
         return true
     }
 
@@ -584,8 +584,8 @@ final class SQLTextView: NSTextView {
     /// Selects `range`, as far as the text has it, and scrolls there.
     private func select(_ range: NSRange) {
         let length = (string as NSString).length
-        let location = min(range.location, length)
-        let clamped = NSRange(location: location, length: min(range.length, length - location))
+        let location = max(0, min(range.location, length))
+        let clamped = NSRange(location: location, length: max(0, min(range.length, length - location)))
         setSelectedRange(clamped)
         scrollRangeToVisible(clamped)
     }

@@ -363,10 +363,11 @@ private struct HostedEditor: View {
 }
 
 extension CompletionPopupTests {
-    /// Runs the main loop, SwiftUI's updates included.
-    private func settle(_ window: NSWindow) async throws {
-        for _ in 0..<10 {
+    /// Runs the main loop, SwiftUI's updates included: for 200 ms, or until `condition` holds (or that takes too long).
+    private func settle(_ window: NSWindow, until condition: (() -> Bool)? = nil) async throws {
+        for step in 0..<250 {
             window.contentView?.layoutSubtreeIfNeeded()
+            if condition?() ?? (step >= 10) { return }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -383,8 +384,8 @@ extension CompletionPopupTests {
         window.contentView = NSHostingView(rootView: HostedEditor(model: model, provider: script.provider))
         window.orderFront(nil)
         defer { window.close() }
-        try await settle(window)
         func find(_ view: NSView) -> SQLTextView? { view as? SQLTextView ?? view.subviews.lazy.compactMap(find).first }
+        try await settle(window) { window.contentView.flatMap(find) != nil }
         let textView = try #require(window.contentView.flatMap(find))
         window.makeFirstResponder(textView)
         for key in ["o", "r", "d"] {
@@ -404,7 +405,7 @@ extension CompletionPopupTests {
         textView.insertText("c", replacementRange: textView.selectedRange())
         #expect(panel(of: window) != nil)
         model.isShown = false
-        try await settle(window)
+        try await settle(window) { panel(of: window) == nil }
         #expect(panel(of: window) == nil)
     }
 }
