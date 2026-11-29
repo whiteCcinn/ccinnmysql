@@ -254,7 +254,7 @@ extension MySQLClient {
         return Self.foreignKeys(result.records, qualifyWithTable: referencing)
     }
 
-    static func foreignKeys(_ records: [Record], qualifyWithTable: Bool) -> [ForeignKeyInfo] {
+    static func foreignKeys(_ records: [Record], qualifyWithTable: Bool, defaultRule: String = "RESTRICT") -> [ForeignKeyInfo] {
         var order: [String] = []
         var grouped: [String: [Record]] = [:]
         for record in records {
@@ -269,7 +269,7 @@ extension MySQLClient {
             return ForeignKeyInfo(name: displayName, columns: parts.compactMap { $0.text("COLUMN_NAME") },
                                   referencedSchema: first.text("REFERENCED_TABLE_SCHEMA") ?? "", referencedTable: first.text("REFERENCED_TABLE_NAME") ?? "",
                                   referencedColumns: parts.compactMap { $0.text("REFERENCED_COLUMN_NAME") },
-                                  onUpdate: first.text("UPDATE_RULE") ?? "RESTRICT", onDelete: first.text("DELETE_RULE") ?? "RESTRICT")
+                                  onUpdate: first.text("UPDATE_RULE") ?? defaultRule, onDelete: first.text("DELETE_RULE") ?? defaultRule)
         }
     }
 
@@ -286,19 +286,27 @@ extension MySQLClient {
             .mapValues { Self.indexes($0) }
     }
 
-    /// Outgoing foreign keys of every table of a schema, keyed by table name.
-    public func foreignKeysByTable(schema: String) async throws -> [String: [ForeignKeyInfo]] {
-        let result = try await execute("""
-            SELECT k.CONSTRAINT_NAME, k.TABLE_SCHEMA, k.TABLE_NAME, k.COLUMN_NAME, k.ORDINAL_POSITION, k.REFERENCED_TABLE_SCHEMA, \
-            k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, r.DELETE_RULE \
-            FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
-            ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME \
-            WHERE k.TABLE_SCHEMA = \(SQLText.literal(schema)) AND k.REFERENCED_TABLE_NAME IS NOT NULL \
-            ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
-            """)
+    /// Outgoing foreign keys of every table of a schema (of `tables` only, when given), keyed by table name. One query.
+    /// The referential actions are not read: `onUpdate` and `onDelete` are empty.
+    public func foreignKeysByTable(schema: String, tables: [String]? = nil) async throws -> [String: [ForeignKeyInfo]] {
+        if let tables, tables.isEmpty { return [:] }
+        let result = try await execute(Self.foreignKeysQuery(schema: schema, tables: tables))
         return Dictionary(grouping: result.records) { $0.text("TABLE_NAME") ?? "" }
             .filter { !$0.key.isEmpty }
-            .mapValues { Self.foreignKeys($0, qualifyWithTable: false) }
+            .mapValues { Self.foreignKeys($0, qualifyWithTable: false, defaultRule: "") }
+    }
+
+    /// KEY_COLUMN_USAGE alone. Servers whose information_schema opens table files (before MySQL 8.0, MariaDB) then open
+    /// only the files of `schema` (of `tables`); joining REFERENTIAL_CONSTRAINTS for the actions makes MySQL 5.7 open
+    /// those of every database, whatever the condition on it.
+    static func foreignKeysQuery(schema: String, tables: [String]?) -> String {
+        let filter = tables.map { " AND k.TABLE_NAME IN (\($0.map(SQLText.literal).joined(separator: ", ")))" } ?? ""
+        return """
+            SELECT k.CONSTRAINT_NAME, k.TABLE_SCHEMA, k.TABLE_NAME, k.COLUMN_NAME, k.ORDINAL_POSITION, k.REFERENCED_TABLE_SCHEMA, \
+            k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k \
+            WHERE k.TABLE_SCHEMA = \(SQLText.literal(schema)) AND k.REFERENCED_TABLE_NAME IS NOT NULL\(filter) \
+            ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION
+            """
     }
 
     /// SQL stored in a schema: view, routine, trigger and event definitions the account can read. Groups the server

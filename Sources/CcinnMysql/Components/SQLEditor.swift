@@ -53,6 +53,8 @@ struct SQLEditor: NSViewRepresentable {
     /// Diagnostics of `text` (UTF-16 ranges), underlined and shown at the end of their line.
     var diagnostics: [SQLDiagnostic] = []
     var completionProvider: CompletionProvider?
+    /// Told of every item inserted from a completion list.
+    var onCompletionAccepted: (@MainActor (CompletionItem) -> Void)?
     /// Edits made by the user, reported before `text` is updated (see `SQLTabModel.editorDidEdit`).
     var onEdit: (@MainActor ([SQLTextEdit]) -> Void)?
     var focusOnAppear = false
@@ -409,6 +411,8 @@ struct SQLEditor: NSViewRepresentable {
         var completionTextView: SQLTextView? { textView }
         var completionProvider: CompletionProvider? { parent.completionProvider }
         var acceptsCompletion: Bool { parent.isEditable }
+
+        func completionAccepted(_ item: CompletionItem) { parent.onCompletionAccepted?(item) }
 
         func completionStatementRange(at cursor: Int) -> Range<Int>? {
             guard let length = textView?.textStorage?.length else { return nil }

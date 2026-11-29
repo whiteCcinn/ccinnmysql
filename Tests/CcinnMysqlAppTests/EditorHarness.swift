@@ -19,6 +19,7 @@ final class EditorHarness {
     var selection = NSRange(location: 0, length: 0)
     var diagnostics: [SQLDiagnostic] = []
     var reportedEdits: [SQLTextEdit] = []
+    var acceptedCompletions: [CompletionItem] = []
     var completionProvider: CompletionProvider?
     var isEditable = true
     let completionRequests: CallCounter
@@ -81,6 +82,7 @@ final class EditorHarness {
                   isEditable: isEditable,
                   diagnostics: diagnostics,
                   completionProvider: completionProvider,
+                  onCompletionAccepted: { self.acceptedCompletions.append($0) },
                   onEdit: { self.reportedEdits += $0 })
     }
 
@@ -161,6 +163,8 @@ final class ScriptedProvider {
     var isHeld = false
     private(set) var requests: [CompletionRequest] = []
     private var deliveries: [(request: CompletionRequest, deliver: @MainActor (CompletionResult) -> Void)] = []
+    /// Called with every request, before it is answered.
+    var onRequest: (() -> Void)?
     /// Set to hand a task back: what the provider still loads.
     var makeTask: (() -> Task<Void, Never>)?
 
@@ -171,6 +175,7 @@ final class ScriptedProvider {
 
     var provider: CompletionProvider {
         { [self] request, deliver in
+            onRequest?()
             requests.append(request)
             deliveries.append((request, deliver))
             if !isHeld { deliver(result(for: request)) }
