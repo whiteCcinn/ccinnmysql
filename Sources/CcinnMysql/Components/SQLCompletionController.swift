@@ -505,9 +505,8 @@ final class SQLCompletionController: SQLTextInputObserver {
             list.select(row)
             self.panel?.select(list.selectedIndex)
         }
-        panel.onAccept = { [weak self] row in
-            // Pressed on this very item: another answer may have moved it meanwhile.
-            guard let self, isListOpen, row == list.selectedIndex, let item = list.selectedItem else { return }
+        panel.onAccept = { [weak self] item in
+            guard let self, isListOpen, item == list.selectedItem else { return }
             if !accept(item) { hide() }
         }
         self.panel = panel

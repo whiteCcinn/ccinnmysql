@@ -339,6 +339,64 @@ extension CompletionPopupTests {
         #expect(harness.textView.string == "select o")
     }
 
+    /// The list of an editor that typed `o`, and a press or release on its first row.
+    private func pressable(_ items: [CompletionItem]) throws -> (harness: EditorHarness, script: ScriptedProvider, mouse: (NSEvent.EventType) throws -> Void) {
+        let script = ScriptedProvider(items)
+        let harness = EditorHarness("select ", completionProvider: script.provider)
+        harness.placeCaretAtEnd()
+        harness.typeAtCaret("o")
+        let panel = try #require(harness.panel)
+        let table = try table(panel)
+        let mouse: (NSEvent.EventType) throws -> Void = { type in
+            panel.contentView?.layoutSubtreeIfNeeded()
+            let point = table.convert(NSPoint(x: 20, y: CompletionPanel.rowHeight / 2), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { table.mouseDown(with: event) } else { table.mouseUp(with: event) }
+        }
+        return (harness, script, mouse)
+    }
+
+    // The item is gone and another one has its row: that is not the one that was pressed.
+    @Test func anItemThatWentAwayDuringThePressAcceptsNothing() throws {
+        let (harness, script, mouse) = try pressable([completionItem("orders")])
+        try mouse(.leftMouseDown)
+        script.items = [completionItem("owners")]
+        script.answer(0)
+        #expect(harness.listedLabels == ["owners"])
+        try mouse(.leftMouseUp)
+        #expect(harness.textView.string == "select o")
+    }
+
+    @Test func aPressEndsWhenItsListCloses() throws {
+        let (harness, _, mouse) = try pressable([completionItem("orders"), completionItem("owners")])
+        try mouse(.leftMouseDown)
+        harness.press(#selector(NSResponder.cancelOperation(_:)))
+        harness.typeAtCaret(" o")
+        #expect(harness.panel != nil, "another list, the same row")
+        try mouse(.leftMouseUp)
+        #expect(harness.textView.string == "select o o")
+        #expect(harness.panel != nil)
+    }
+
+    @Test func aPressEndsWhenTheListIsAnotherNames() throws {
+        let (harness, script, mouse) = try pressable([completionItem("orders"), completionItem("owners")])
+        try mouse(.leftMouseDown)
+        script.autoOpen = { _ in .immediately }
+        harness.typeAtCaret(" ")
+        #expect(harness.listedLabels?.first == "orders", "replaced in place")
+        try mouse(.leftMouseUp)
+        #expect(harness.textView.string == "select o ")
+    }
+
+    @Test func aPressSurvivesTheSameAnswerAgain() throws {
+        let (harness, script, mouse) = try pressable([completionItem("orders"), completionItem("owners")])
+        try mouse(.leftMouseDown)
+        script.answer(0)
+        try mouse(.leftMouseUp)
+        #expect(harness.textView.string == "select orders")
+    }
+
     // MARK: Closing
 
     @Test func whatHappensToTheWindowClosesTheList() throws {

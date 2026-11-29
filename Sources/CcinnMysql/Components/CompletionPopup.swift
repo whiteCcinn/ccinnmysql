@@ -9,8 +9,8 @@ final class CompletionPanel: NSPanel {
     static let rowHeight: CGFloat = 24
     static let visibleRows = 9
 
-    /// A click on a row.
-    var onAccept: @MainActor (_ row: Int) -> Void = { _ in }
+    /// A click: a press and a release on the row of the same item.
+    var onAccept: @MainActor (_ item: CompletionItem) -> Void = { _ in }
     /// A press on a row: it is selected, and accepted once the button is released on it.
     var onSelect: @MainActor (_ row: Int) -> Void = { _ in }
 
@@ -30,7 +30,7 @@ final class CompletionPanel: NSPanel {
         animationBehavior = .none
         contentView = listView
         listView.onPress = { [weak self] row in self?.onSelect(row) }
-        listView.onClick = { [weak self] row in self?.onAccept(row) }
+        listView.onClick = { [weak self] item in self?.onAccept(item) }
     }
 
     override var canBecomeKey: Bool { false }
@@ -83,7 +83,7 @@ final class CompletionPanel: NSPanel {
 /// The rows, and under them what is known about the selected one.
 private final class CompletionListView: NSVisualEffectView, NSTableViewDataSource, NSTableViewDelegate {
     var onPress: @MainActor (Int) -> Void = { _ in }
-    var onClick: @MainActor (Int) -> Void = { _ in }
+    var onClick: @MainActor (CompletionItem) -> Void = { _ in }
 
     private static let padding: CGFloat = 5
     private static let footerHeight: CGFloat = 26
@@ -94,6 +94,8 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
     private let footerLine = NSBox()
     private var items: [CompletionItem] = []
     private var selection: Int?
+    /// What the mouse went down on, until it is released, the list changes or closes.
+    private var pressedItem: CompletionItem?
     /// The list has had something to say about an item since it opened; the footer then stays, so nothing jumps.
     private var hasFooter = false
     private var widths = CompletionTextWidths()
@@ -123,8 +125,8 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
         table.dataSource = self
         table.delegate = self
         table.setAccessibilityLabel("SQL suggestions")
-        table.onPress = { [weak self] row in self?.onPress(row) }
-        table.onClick = { [weak self] row in self?.onClick(row) }
+        table.onPress = { [weak self] row in self?.press(row) }
+        table.onRelease = { [weak self] row in self?.release(row) }
 
         scrollView.documentView = table
         scrollView.drawsBackground = false
@@ -166,6 +168,7 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
     }
 
     func show(_ list: CompletionList, startingOver: Bool) {
+        if startingOver || items != list.items { pressedItem = nil }
         items = list.items
         if startingOver { hasFooter = false }
         if !hasFooter { hasFooter = items.contains { CompletionFooter($0) != nil } }
@@ -202,6 +205,7 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
     func reset() {
         items = []
         selection = nil
+        pressedItem = nil
         hasFooter = false
         table.reloadData()
     }
@@ -221,6 +225,20 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
         footerLine.frame = NSRect(x: 0, y: footerHeight, width: bounds.width, height: 1)
         let textHeight = ceil(footer.intrinsicContentSize.height)
         footer.frame = NSRect(x: 10, y: (footerHeight - textHeight) / 2, width: max(0, bounds.width - 20), height: textHeight)
+    }
+
+    private func press(_ row: Int) {
+        guard items.indices.contains(row) else { return }
+        pressedItem = items[row]
+        onPress(row)
+    }
+
+    /// By item, not by row: an answer during the press may have put another one there.
+    private func release(_ row: Int?) {
+        let pressed = pressedItem
+        pressedItem = nil
+        guard let pressed, let row, items.indices.contains(row), items[row] == pressed else { return }
+        onClick(pressed)
     }
 
     private var selectedItem: CompletionItem? { selection.flatMap { items.indices.contains($0) ? items[$0] : nil } }
@@ -303,8 +321,8 @@ private struct CompletionTextWidths {
 /// never is key) and never the keyboard.
 private final class CompletionTableView: NSTableView {
     var onPress: @MainActor (Int) -> Void = { _ in }
-    var onClick: @MainActor (Int) -> Void = { _ in }
-    private var pressedRow: Int?
+    /// Released on a row, or on none.
+    var onRelease: @MainActor (Int?) -> Void = { _ in }
 
     override var acceptsFirstResponder: Bool { false }
 
@@ -313,17 +331,12 @@ private final class CompletionTableView: NSTableView {
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     override func mouseDown(with event: NSEvent) {
-        pressedRow = row(under: event)
-        if let pressedRow { onPress(pressedRow) }
+        if let row = row(under: event) { onPress(row) }
     }
 
     override func mouseDragged(with event: NSEvent) {}
 
-    override func mouseUp(with event: NSEvent) {
-        guard let row = row(under: event), row == pressedRow else { return pressedRow = nil }
-        pressedRow = nil
-        onClick(row)
-    }
+    override func mouseUp(with event: NSEvent) { onRelease(row(under: event)) }
 
     override func rightMouseDown(with event: NSEvent) {}
 
