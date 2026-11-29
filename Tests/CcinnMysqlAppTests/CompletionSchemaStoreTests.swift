@@ -127,20 +127,113 @@ struct CompletionSchemaRequestTests {
         #expect(harness.columns("shop", "INVOICES") == ["id", "due"])
     }
 
-    @Test func tablesAndDatabasesThatDifferOnlyByCase() async {
-        await server.set("Orders", [column("id"), column("legacy", 2)], in: "shop")
-        await server.set("orders", [column("id"), column("only_here", 2)], in: "Shop")
+    /// Databases `Shop` and `shop`, each with a table `orders` of its own.
+    private func twoShops() async -> CompletionSchemaHarness {
+        await server.set("orders", [column("id"), column("only_in_shop", 2)], in: "shop")
+        await server.set("orders", [column("id"), column("only_in_Shop", 2)], in: "Shop")
+        await server.set("big", [column("id")], in: "Shop")
         let harness = harness(namesAreCaseSensitive: true)
-        harness.store.setDatabases(["Shop", "shop"])
-        harness.list(["orders", "Orders"], in: "shop")
+        harness.store.setDatabases(["Shop", "shop", "crm"])
+        harness.list(["orders"], in: "shop")
         harness.list(["orders", "big"], in: "Shop")
         harness.publish("shop")
         harness.publish("Shop")
-        await harness.store.load(columns: [key("orders")], databases: []).value
-        #expect(Set(await server.columnQueries.map(\.database)) == ["shop", "Shop"])
-        #expect(await server.columnQueries.first { $0.database == "shop" }?.tables == ["Orders", "orders"])
-        #expect(harness.store.snapshot(currentDatabase: "Shop").objects(in: "shop")?.map(\.name) == ["orders", "big"], "the tab's own database wins")
-        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "shop")?.map(\.name) == ["orders", "Orders"])
+        return harness
+    }
+
+    @Test func databasesThatDifferOnlyByCaseKeepTheirOwnTables() async {
+        let harness = await twoShops()
+        for (database, only) in [("Shop", "only_in_Shop"), ("shop", "only_in_shop")] {
+            await harness.store.load(columns: [key("orders")], databases: [], in: database).value
+            #expect(harness.columns(database, "orders") == ["id", only])
+        }
+        // Both stay known, whichever loaded last.
+        #expect(harness.columns("Shop", "orders") == ["id", "only_in_Shop"])
+        #expect(harness.columns("shop", "orders") == ["id", "only_in_shop"])
+        #expect(await server.columnQueries.map(\.database) == ["Shop", "shop"], "each asked about its own only")
+        #expect(harness.store.snapshot(currentDatabase: "Shop").objects(in: "shop")?.map(\.name) == ["orders", "big"])
+        #expect(harness.store.snapshot(currentDatabase: "shop").objects(in: "shop")?.map(\.name) == ["orders"])
+    }
+
+    @Test func eachOfThemPreloadsDropsAndGetsOldOnItsOwn() async {
+        let harness = await twoShops()
+        harness.store.focus(on: "shop", text: "")
+        #expect(await harness.eventually { harness.columns("shop", "orders") == ["id", "only_in_shop"] })
+        #expect(harness.columns("Shop", "orders") == nil)
+        harness.store.focus(on: "Shop", text: "")
+        #expect(await harness.eventually { harness.columns("Shop", "big") != nil })
+        #expect(harness.columns("Shop", "orders") == ["id", "only_in_Shop"])
+        // A table only one of them has lost.
+        harness.list([], in: "shop")
+        harness.publish("shop")
+        #expect(harness.columns("shop", "orders") == nil)
+        #expect(harness.columns("Shop", "orders") != nil)
+        // Old ones are read again from where they came.
+        await server.set("orders", [column("id"), column("new", 2)], in: "Shop")
+        harness.now += SchemaCachePolicy.maxAge + 100
+        harness.store.requested(in: "Shop")
+        #expect(await harness.eventually { harness.columns("Shop", "orders") == ["id", "new"] })
+    }
+
+    @Test func ddlForgetsTheTableInBothAndADropOnlyTheDroppedOne() async {
+        let harness = await twoShops()
+        for database in ["Shop", "shop"] { await harness.store.load(columns: [key("orders")], databases: [], in: database).value }
+        harness.store.schemaDidChange(SchemaChange(sql: "DROP DATABASE shop", currentDatabase: "crm"))
+        #expect(harness.columns("Shop", "orders") != nil)
+        harness.publish("shop")
+        #expect(harness.columns("shop", "orders") == nil)
+        await harness.store.load(columns: [key("orders")], databases: [], in: "shop").value
+        // Which of the two a DDL statement meant is not known for sure.
+        harness.store.schemaDidChange(SchemaChange(sql: "ALTER TABLE orders ADD c INT", currentDatabase: "shop"))
+        #expect(harness.columns("Shop", "orders") == nil && harness.columns("shop", "orders") == nil)
+    }
+
+    @Test func aSecondSpellingThatAppearsTakesNothingOver() async {
+        await server.set("orders", [column("id"), column("only_in_shop", 2)], in: "shop")
+        let harness = harness(namesAreCaseSensitive: true)
+        harness.store.setDatabases(["shop"])
+        harness.list(["orders"], in: "shop")
+        harness.publish("shop")
+        await harness.store.load(columns: [key("orders")], databases: [], in: "shop").value
+        harness.store.setDatabases(["Shop", "shop"])
+        #expect(harness.columns("Shop", "orders") == nil, "not the other's")
+        harness.store.setDatabases(["shop"])
+        await harness.store.load(columns: [key("orders")], databases: [], in: "shop").value
+        #expect(harness.columns("shop", "orders") == ["id", "only_in_shop"])
+    }
+
+    // The database's cache name changes while its columns are being read: nothing is left behind that would keep the
+    // background load waiting for ever.
+    @Test func aSecondSpellingThatAppearsDuringALoad() async {
+        await server.set("orders", [column("id"), column("only_in_shop", 2)], in: "shop")
+        let harness = harness(namesAreCaseSensitive: true)
+        harness.store.setDatabases(["shop"])
+        harness.list(["orders"], in: "shop")
+        harness.publish("shop")
+        await server.hold()
+        let loading = harness.store.load(columns: [key("orders")], databases: [], in: "shop")
+        harness.store.setDatabases(["Shop", "shop"])
+        #expect(await harness.eventually { await !server.heldQueries.isEmpty })
+        harness.store.setDatabases(["Shop", "shop", "crm"])
+        await server.stopHolding()
+        await server.release()
+        await loading.value
+        #expect(harness.columns("shop", "orders") == ["id", "only_in_shop"], "its own, under its new cache name")
+        #expect(harness.columns("Shop", "orders") == nil)
+        harness.list(["leads"], in: "crm")
+        harness.publish("crm")
+        harness.store.focus(on: "crm", text: "")
+        #expect(await harness.eventually { harness.columns("crm", "leads") != nil })
+    }
+
+    @Test func tablesThatDifferOnlyByCaseAreBothAskedFor() async {
+        await server.set("Orders", [column("id"), column("legacy", 2)], in: "shop")
+        let harness = harness(namesAreCaseSensitive: true)
+        harness.list(["orders", "Orders"], in: "shop")
+        harness.publish("shop")
+        await harness.store.load(columns: [key("orders")], databases: [], in: "shop").value
+        #expect(await server.columnQueries.map(\.tables) == [["Orders", "orders"]])
+        #expect(harness.columns("shop", "ORDERS") == ["id", "total", "legacy"], "a column that exists in either is not missing")
     }
 
     @Test func droppedDatabasesLeaveTheSnapshot() async {
@@ -277,11 +370,6 @@ struct CompletionSchemaChangeTests {
         #expect(harness.columns("shop", "customers") == nil)
         #expect(harness.columns("shop", "orders") == ["id"])
         #expect(harness.store.version == version + 1)
-        harness.store.setDatabases(["shop", "Shop"])
-        harness.publish("shop")
-        harness.objectLists["Shop"] = []
-        harness.publish("Shop")
-        #expect(harness.columns("shop", "orders") == ["id"], "another database of that name in other letter case may have it")
     }
 
     @Test func foreignKeysAreReadAgainAfterDDL() async {

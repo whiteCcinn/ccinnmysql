@@ -38,14 +38,14 @@ struct SQLCompletionSource {
     func accepted(_ item: CompletionItem, in database: String?, mode: SQLLexingMode = .standard) {
         guard item.kind == .table || item.kind == .view else { return }
         let mentioned = SQLMentionedNames(sql: item.insertText, currentDatabase: database, mode: mode, maxLength: 1_000)
-        schema.load(columns: mentioned.tables.filter { schema.isListed($0) }, databases: [])
+        schema.load(columns: mentioned.tables.filter { schema.isListed($0) }, databases: [], in: database)
     }
 
     private func loadMissing(of result: CompletionResult, _ request: CompletionRequest, in database: String?, mode: SQLLexingMode)
         -> Task<Void, Never>? {
         schema.requested(in: database, text: request.text, mode: mode)
         guard result.needsMoreSchema else { return nil }
-        return schema.load(columns: result.missingColumns, databases: result.missingDatabases)
+        return schema.load(columns: result.missingColumns, databases: result.missingDatabases, in: database)
     }
 
     private func deliverAgain(_ request: CompletionRequest, in database: String?, options: CompletionOptions, unless version: UInt64,
