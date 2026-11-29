@@ -504,8 +504,13 @@ extension CompletionPopupTests {
         #expect(harness.panel == nil)
     }
 
-    /// One turn of the run loop: the undo manager closes the group of the event.
-    private func endEvent() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    /// Runs the run loop until the undo manager has closed the group of the event.
+    private func endEvent(_ undo: UndoManager) {
+        let deadline = Date().addingTimeInterval(60)
+        repeat {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        } while undo.groupingLevel > 0 && Date() < deadline
+    }
 
     // Undone, AppKit selects the text it puts back: the next key erased the name.
     @Test func undoAndRedoOfAnAcceptanceRestoreTextAndCaret() throws {
@@ -523,30 +528,30 @@ extension CompletionPopupTests {
             #expect(undo.groupsByEvent)
             for character in typed {
                 harness.typeAtCaret(String(character))
-                endEvent()
+                endEvent(undo)
             }
             let (before, caretBefore) = (harness.textView.string, harness.caret)
             harness.press(insertNewline())
-            endEvent()
+            endEvent(undo)
             #expect(harness.textView.string == accepted)
             #expect(harness.caret == caret)
             for round in 1...2 {
                 undo.undo()
-                endEvent()
+                endEvent(undo)
                 #expect(harness.textView.string == before, "undo \(round)")
                 #expect(harness.textView.selectedRange() == NSRange(location: caretBefore, length: 0), "undo \(round) of \(accepted)")
                 undo.redo()
-                endEvent()
+                endEvent(undo)
                 #expect(harness.textView.string == accepted, "redo \(round)")
                 #expect(harness.textView.selectedRange() == NSRange(location: caret, length: 0), "redo \(round) of \(accepted)")
             }
             undo.undo()
-            endEvent()
+            endEvent(undo)
             harness.typeAtCaret("n")
             #expect(harness.textView.string == retyped)
-            endEvent()
+            endEvent(undo)
             undo.undo()
-            endEvent()
+            endEvent(undo)
             #expect(harness.textView.string == before, "the key typed since is a step of its own")
         }
     }
@@ -555,17 +560,17 @@ extension CompletionPopupTests {
         let harness = EditorHarness("select a, b from t")
         let undo = try #require(harness.textView.undoManager)
         harness.placeCaret(9)
-        endEvent()
+        endEvent(undo)
         #expect(harness.textView.replace(NSRange(location: 0, length: 18), of: "select a, b from t", with: "SELECT\n  a,\n  b\nFROM t",
                                          actionName: "Format SQL", selecting: NSRange(location: 4, length: 0)) == .replaced)
-        endEvent()
+        endEvent(undo)
         undo.undo()
-        endEvent()
+        endEvent(undo)
         #expect(harness.textView.string == "select a, b from t")
         #expect(harness.textView.selectedRange() == NSRange(location: 9, length: 0), "the next key must not erase the statement")
         #expect(undo.redoActionName == "Format SQL")
         undo.redo()
-        endEvent()
+        endEvent(undo)
         #expect(harness.textView.selectedRange() == NSRange(location: 4, length: 0))
         #expect(undo.undoActionName == "Format SQL")
     }
@@ -1026,10 +1031,7 @@ extension CompletionPopupTests {
             harness.textView.undoManager?.removeAllActions()
             harness.window.close()
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while textView != nil || coordinator != nil || completion != nil || panel != nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        _ = try await eventually { textView == nil && coordinator == nil && completion == nil && panel == nil }
         #expect(coordinator == nil)
         #expect(completion == nil)
         #expect(panel == nil)
@@ -1044,9 +1046,7 @@ extension CompletionPopupTests {
         let panel = try #require(host.window.childWindows?.first as? CompletionPanel)
         #expect(panel.isVisible)
         controller = nil
-        let deadline = ContinuousClock.now + .seconds(3)
-        while panel.isVisible, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(!panel.isVisible)
+        #expect(try await eventually { !panel.isVisible })
         #expect(host.window.childWindows?.isEmpty ?? true)
     }
 }
