@@ -2,6 +2,14 @@ import Foundation
 
 /// How completed keywords go in.
 enum KeywordItems {
+    /// Where a keyword stands, as far as what follows it depends on that.
+    enum Place: Sendable {
+        case statementStart
+        /// A value may stand here (`DEFAULT`).
+        case operand
+        case other
+    }
+
     /// Phrases that end with these lead straight to a name: its list shows at once.
     private static let continuingWords: Set<String> = words("""
     AND BY CALL DESCRIBE EXPLAIN FROM HAVING INTO JOIN ON OR SELECT SET STRAIGHT_JOIN TABLE TABLES UPDATE USE WHERE COLUMN VIEW
@@ -21,13 +29,13 @@ enum KeywordItems {
     UNKNOWN UTC_DATE UTC_TIME UTC_TIMESTAMP
     """)
 
-    /// `phrase` as a suggestion, the `rank`th likeliest of its position. `isOperand`: it stands where a value may
-    /// (`DEFAULT`), so nothing needs to follow.
-    static func item(_ phrase: String, relevance: Int, isOperand: Bool) -> CompletionItem {
+    static func item(_ phrase: String, relevance: Int, place: Place) -> CompletionItem {
         let last = phrase.split(separator: " ").last.map(String.init) ?? phrase
-        let isClosed = closedPhrases.contains(phrase) || closingWords.contains(last) || (isOperand && phrase == "DEFAULT")
+        // Leading a statement DESC is DESCRIBE; after a sort key it ends it.
+        let describes = place == .statementStart && phrase == "DESC"
+        let isClosed = !describes && (closedPhrases.contains(phrase) || closingWords.contains(last) || (place == .operand && phrase == "DEFAULT"))
         return CompletionItem(kind: .keyword, label: phrase, insertText: phrase, detail: nil, relevance: relevance,
-                              continues: !isClosed && continuingWords.contains(last), trailingSpace: !isClosed)
+                              continues: !isClosed && (describes || continuingWords.contains(last)), trailingSpace: !isClosed)
     }
 
     private static func words(_ text: String) -> Set<String> { Set(text.split(whereSeparator: \.isWhitespace).map(String.init)) }

@@ -90,4 +90,21 @@ struct CompletionDetailsTests {
         #expect(other !== CompletionUsageIndex.index(of: usage))
         #expect(CompletionUsageIndex.index(of: .none).isEmpty)
     }
+
+    /// DESC leads a statement, which needs a table, or ends a sort key, which needs nothing.
+    @Test func descDependsOnWhereItStands() throws {
+        for text in ["desc|", "DESC|", "SELECT 1; desc|", "|"] {
+            let item = try #require(Self.complete(text, invocation: 2).items.first { $0.label.uppercased() == "DESC" && $0.kind == .keyword }, "\(text)")
+            #expect(item.trailingSpace && item.continues, "\(text): a table follows")
+        }
+        for text in ["SELECT * FROM orders ORDER BY id desc|", "SELECT * FROM orders ORDER BY id |", "SELECT * FROM orders ORDER BY id, city DESC|"] {
+            let item = try #require(Self.complete(text).items.first { $0.label.uppercased() == "DESC" }, "\(text)")
+            #expect(!item.trailingSpace && !item.continues, "\(text): a comma or the end follows")
+        }
+        #expect(KeywordItems.item("DESC", relevance: 1, place: .statementStart).trailingSpace, "as a dialect that offers it there needs it")
+        #expect(KeywordItems.item("DESCRIBE", relevance: 1, place: .statementStart).continues)
+        #expect(!KeywordItems.item("COMMIT", relevance: 1, place: .statementStart).trailingSpace, "other statements stay as they are")
+        #expect(!KeywordItems.item("DEFAULT", relevance: 1, place: .operand).trailingSpace)
+        #expect(KeywordItems.item("DEFAULT", relevance: 1, place: .other).trailingSpace)
+    }
 }
