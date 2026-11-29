@@ -32,6 +32,8 @@ struct MergedColumns: Sendable {
     /// Column `key` of source `index` is the same as an earlier source's.
     func hides(_ key: String, ofSource index: Int) -> Bool { hidden[index]?.contains(key) ?? false }
 
+    func keysHidden(ofSource index: Int) -> Set<String> { hidden[index] ?? [] }
+
     /// Words that end the join of a source without `USING`.
     private static let joinEnds: Set<String> = ["ON", "JOIN", "STRAIGHT_JOIN", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "UNION", "WINDOW", "SET"]
 

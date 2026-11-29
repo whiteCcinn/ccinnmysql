@@ -16,16 +16,36 @@ struct ScopeNames {
         self.context = context
         let merged = MergedColumns(of: sources, in: context)
         self.merged = merged
-        var counts: [Int: [String: Int]] = [:]
-        for (index, source) in sources.enumerated() {
-            for column in source.columns.list where !merged.hides(column.key, ofSource: index) {
-                counts[source.level, default: [:]][column.key, default: 0] += 1
-            }
-        }
-        self.counts = counts
+        counts = Self.counts(of: sources, merged)
         let paths = Self.qualifiers(of: sources)
         qualifiers = paths.map { (path: [String]?) -> String? in path.map(context.qualified) }
         displays = paths.map { (path: [String]?) -> String? in path?.joined(separator: ".") }
+    }
+
+    /// Sources that share their columns are counted together: a statement may read one wide table a thousand times.
+    private static func counts(of sources: [ScopeSource], _ merged: MergedColumns) -> [Int: [String: Int]] {
+        struct Use {
+            let columns: ScopeColumns
+            var count = 0
+        }
+        var uses: [Int: [ObjectIdentifier: Use]] = [:]
+        for source in sources {
+            uses[source.level, default: [:]][ObjectIdentifier(source.columns), default: Use(columns: source.columns)].count += 1
+        }
+        var counts: [Int: [String: Int]] = [:]
+        for (level, uses) in uses {
+            var names: [String: Int] = [:]
+            for use in uses.values {
+                for column in use.columns.list { names[column.key, default: 0] += use.count }
+            }
+            counts[level] = names
+        }
+        for (index, source) in sources.enumerated() {
+            for key in merged.keysHidden(ofSource: index) where source.columns.column(withKey: key) != nil {
+                counts[source.level]?[key, default: 1] -= 1
+            }
+        }
+        return counts
     }
 
     /// The alias or table name; with its database where another source of the block has that name.
@@ -51,7 +71,7 @@ struct ScopeNames {
     func isHidden(_ key: String, ofSource index: Int) -> Bool {
         guard sources.indices.contains(index), sources[index].level > 0 else { return false }
         let source = sources[index]
-        guard counts.contains(where: { $0.key < source.level && $0.value[key] != nil }) else { return false }
+        guard isNearer(key, than: source.level) else { return false }
         guard let qualifier = source.qualifier else { return true }
         return sources.contains { $0.level < source.level && $0.isNamed(qualifier) }
     }
@@ -64,7 +84,12 @@ struct ScopeNames {
         let level = sources[index].level
         if (counts[level]?[key] ?? 0) > 1 { return true }
         // A source nearer to the position has it too.
-        return counts.contains { $0.key < level && $0.value[key] != nil }
+        return isNearer(key, than: level)
+    }
+
+    /// A source of a block inside the one at `level` has the column.
+    private func isNearer(_ key: String, than level: Int) -> Bool {
+        counts.contains { $0.key < level && ($0.value[key] ?? 0) > 0 }
     }
 
     /// Column `name` of source `index` as it goes in. `qualifies` is off where the grammar takes plain columns.
