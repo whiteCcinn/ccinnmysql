@@ -59,6 +59,22 @@ struct CompletionSchemaTests {
         }
     }
 
+    // `"orders"` is a name under ANSI_QUOTES and a string otherwise; a backslash ends nothing under NO_BACKSLASH_ESCAPES.
+    @Test func ddlIsReadInTheSessionsMode() {
+        let ansi = SQLLexingMode(ansiQuotes: true)
+        let alter = SchemaChange(sql: #"ALTER TABLE "orders" ADD COLUMN paid_at DATETIME"#, currentDatabase: "shop", mode: ansi)
+        #expect(alter.tables.contains(TableKey(database: "shop", table: "orders")))
+        let qualified = SchemaChange(sql: #"DROP TABLE "my crm"."leads""#, currentDatabase: "shop", mode: ansi)
+        #expect(qualified.databases.contains("my crm"))
+        #expect(qualified.tables.contains(TableKey(database: "my crm", table: "leads")))
+        #expect(SchemaChange(sql: #"DROP DATABASE "zoo""#, currentDatabase: "shop", mode: ansi).droppedDatabase == "zoo")
+        let standard = SchemaChange(sql: #"ALTER TABLE orders COMMENT "leads""#, currentDatabase: "shop")
+        #expect(!standard.tables.contains(TableKey(database: "shop", table: "leads")), "a string otherwise")
+        let plain = SQLLexingMode(backslashEscapes: false)
+        let literal = SchemaChange(sql: #"CREATE TABLE a (c INT COMMENT 'x') ; ALTER TABLE leads ADD d INT"#, currentDatabase: "shop", mode: plain)
+        #expect(literal.tables.contains(TableKey(database: "shop", table: "leads")))
+    }
+
     @Test func cachedSchemaAgesAndFailedLoadsBackOff() {
         let now = Date()
         #expect(!SchemaCachePolicy.isStale(loadedAt: now.addingTimeInterval(-60), now: now))

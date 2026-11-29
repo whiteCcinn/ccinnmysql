@@ -602,7 +602,7 @@ final class SQLTabModel {
     /// tables, so the sidebar and completion show the change.
     private func refreshSidebar(after sql: String) {
         guard !isClosed, SessionContextChange.parse(sql) == nil else { return }
-        workspace.schemaDidChange(after: sql, currentDatabase: database)
+        workspace.schemaDidChange(after: sql, currentDatabase: database, mode: effectiveLexingMode)
     }
 
     /// Parses a JSON or tree plan off the main actor.
@@ -707,7 +707,7 @@ final class SQLTabModel {
     /// The editor inserted `item` from a completion list.
     func completionAccepted(_ item: CompletionItem) {
         workspace.completionUsage.accepted(item)
-        completionSource.accepted(item, in: database)
+        completionSource.accepted(item, in: database, mode: effectiveLexingMode)
     }
 
     private var completionSource: SQLCompletionSource { SQLCompletionSource(schema: workspace.completionSchema) }

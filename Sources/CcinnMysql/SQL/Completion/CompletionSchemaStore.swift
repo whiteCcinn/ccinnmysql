@@ -63,6 +63,7 @@ final class CompletionSchemaStore {
     /// What `focus` asked for, and the listed database that is.
     private var focusRequest: String?
     private var focusText = ""
+    private var focusMode = SQLLexingMode.standard
     private var focused: String?
     private let background = SerialBackgroundWork()
     private var backgroundFailures: [String: Date] = [:]
@@ -318,20 +319,20 @@ final class CompletionSchemaStore {
     // MARK: Freshness
 
     /// A request was made in `currentDatabase`, for `text`: looks after schema that got old. Cheap.
-    func requested(in currentDatabase: String?, text: String = "") {
+    func requested(in currentDatabase: String?, text: String = "", mode: SQLLexingMode = .standard) {
         guard !isStopped else { return }
         if let focused { relationships.refreshKnown(focused) }
         let moment = now()
         let checksAge = moment.timeIntervalSince(lastStaleCheck) > Self.staleCheckInterval
         if checksAge {
             lastStaleCheck = moment
-            reloadOldLists(in: currentDatabase, using: text)
+            reloadOldLists(in: currentDatabase, using: text, mode: mode)
         }
         resumeBackground(checksAge: checksAge)
     }
 
     /// Old lists of the databases the request's text uses, the current one included.
-    private func reloadOldLists(in currentDatabase: String?, using text: String) {
+    private func reloadOldLists(in currentDatabase: String?, using text: String, mode: SQLLexingMode) {
         let moment = now()
         let old = lists.filter { (database: String, list: LoadedList) -> Bool in
             SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment) && SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: moment)
@@ -339,7 +340,7 @@ final class CompletionSchemaStore {
         guard !old.isEmpty else { return }
         Task { [weak self] in
             let mentioned = await Task.detached(priority: .utility) {
-                SQLMentionedNames(sql: text, currentDatabase: currentDatabase, maxLength: Self.maxMentionText).databases
+                SQLMentionedNames(sql: text, currentDatabase: currentDatabase, mode: mode, maxLength: Self.maxMentionText).databases
             }.value
             let inUse = Set(mentioned.map { $0.lowercased() })
             for database in old.keys.sorted() where inUse.contains(database.lowercased()) { await self?.loadObjectList(database, true) }
@@ -392,10 +393,11 @@ final class CompletionSchemaStore {
 
     /// The database of the SQL tab in front (`nil`: there is no SQL tab) and the text of its editor, whose tables load
     /// first.
-    func focus(on database: String?, text: String) {
+    func focus(on database: String?, text: String, mode: SQLLexingMode = .standard) {
         guard !isStopped else { return }
         focusRequest = database
         focusText = text
+        focusMode = mode
         refocus()
     }
 
@@ -472,9 +474,9 @@ final class CompletionSchemaStore {
     }
 
     private func preloadPlan(of list: LoadedList) async -> ColumnPreloadPlan {
-        let (index, text, cache, moment) = (list.objects.index, focusText, columns, now())
+        let (index, text, mode, cache, moment) = (list.objects.index, focusText, focusMode, columns, now())
         return await Task.detached(priority: .utility) { () -> ColumnPreloadPlan in
-            let mentioned = SQLMentionedNames(sql: text, currentDatabase: index.database, maxLength: Self.maxMentionText)
+            let mentioned = SQLMentionedNames(sql: text, currentDatabase: index.database, mode: mode, maxLength: Self.maxMentionText)
             let limit = ColumnPreloadPlan.tableLimit - cache.count(in: index.database)
             return ColumnPreloadPlan(index: index, named: mentioned.tables, limit: limit) { !cache.needsLoad($0, now: moment) }
         }.value

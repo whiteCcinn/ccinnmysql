@@ -12,8 +12,9 @@ public struct SchemaChange: Sendable, Equatable {
     /// `DROP DATABASE`: the database that is gone.
     public let droppedDatabase: String?
 
-    public init(sql: String, currentDatabase: String?) {
-        let lexer = SQLLexer(sql)
+    /// `mode`: how the session that ran `sql` lexes it.
+    public init(sql: String, currentDatabase: String?, mode: SQLLexingMode = .standard) {
+        let lexer = SQLLexer(sql, mode: mode)
         let tokens = lexer.tokens().filter { $0.kind != .comment }
         let database = DatabaseStatement(tokens: tokens, lexer: lexer)
         changesDatabaseList = database.map { $0.verb != .alter } ?? false

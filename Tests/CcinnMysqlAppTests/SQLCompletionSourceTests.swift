@@ -131,6 +131,13 @@ struct SQLCompletionSourceTests {
         #expect(await server.columnQueries.map(\.tables) == [["orders"]])
     }
 
+    @Test func anAcceptedTableIsReadInTheSessionsMode() async {
+        let harness = harness()
+        let source = SQLCompletionSource(schema: harness.store)
+        source.accepted(CompletionItem(kind: .table, label: "orders", insertText: #""orders" o"#, detail: nil), in: "shop", mode: SQLLexingMode(ansiQuotes: true))
+        #expect(await harness.eventually { harness.columns("shop", "orders") != nil })
+    }
+
     @Test func aRequestAfterCreateTableSeesIt() async {
         let harness = harness()
         harness.store.schemaDidChange(SchemaChange(sql: "CREATE TABLE refunds (id INT)", currentDatabase: "shop"))

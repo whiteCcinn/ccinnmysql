@@ -483,6 +483,16 @@ struct CompletionPreloadTests {
         #expect(await server.foreignKeyQueries.count == 1)
     }
 
+    @Test func theEditorsTextIsReadInTheSessionsMode() async {
+        let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(3)])
+        let harness = harness(server)
+        harness.list(["t0", "t1", "t2"], in: "shop")
+        harness.publish("shop")
+        harness.store.focus(on: "shop", text: #"SELECT * FROM "t2""#, mode: SQLLexingMode(ansiQuotes: true))
+        #expect(await harness.eventually { harness.columns("shop", "t0") != nil })
+        #expect(await server.columnQueries.map(\.tables) == [["t2"], ["t0", "t1"]])
+    }
+
     @Test func noTabNoLoadAndNeverASystemDatabase() async {
         let server = CompletionSchemaServer(tables: ["shop": CompletionSchemaServer.numbered(3), "mysql": CompletionSchemaServer.numbered(3)])
         let harness = harness(server)

@@ -246,16 +246,17 @@ final class WorkspaceModel {
     func completionContextDidChange() {
         if let model = selectedSQL {
             completionUsage.prepare()
-            completionSchema.focus(on: model.database, text: model.text)
+            completionSchema.focus(on: model.database, text: model.text, mode: model.effectiveLexingMode)
         } else if !tabs.contains(where: \.isSQL) {
             completionSchema.focus(on: nil, text: "")
         }
     }
 
     /// After DDL: reloads the object lists of the databases `sql` names and what completion knows of its tables.
-    func schemaDidChange(after sql: String, currentDatabase: String?) {
+    /// `mode`: how the session that ran it lexes.
+    func schemaDidChange(after sql: String, currentDatabase: String?, mode: SQLLexingMode) {
         guard !isShutDown else { return }
-        let change = SchemaChange(sql: sql, currentDatabase: currentDatabase)
+        let change = SchemaChange(sql: sql, currentDatabase: currentDatabase, mode: mode)
         completionSchema.schemaDidChange(change)
         if change.changesDatabaseList { reloadDatabaseList() }
         let named = change.databases.compactMap { (name: String) -> String? in
