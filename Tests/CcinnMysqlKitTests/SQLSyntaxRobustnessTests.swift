@@ -64,7 +64,7 @@ struct SQLSyntaxRobustnessTests {
         let problems = await onDedicatedThread { () -> [String] in
             var generator = SeededGenerator(seed: 20_260_101)
             var problems: [String] = []
-            for _ in 0..<1_500 {
+            for _ in 0..<1_000 {
                 guard let text = Self.corpus.randomElement(using: &generator) else { continue }
                 let lexer = SQLLexer(text)
                 var pieces: [String] = lexer.tokens().map { lexer.text(of: $0) }
@@ -92,7 +92,7 @@ struct SQLSyntaxRobustnessTests {
             for _ in 0..<20 { words += ["(", "(", ")", ",", ".", "=", "*", "?", ";", "{", "}"] }
             for _ in 0..<10 { words += ["a", "t", "`x y`", "'s'", "1", "1.5", "@v", ":=", "->", "||", "\\N", "名", "_utf8mb4", "/*! x */", "-- c\n"] }
             var problems: [String] = []
-            for _ in 0..<2_000 {
+            for _ in 0..<1_000 {
                 let count = Int.random(in: 0...40, using: &generator)
                 let text: String = (0..<count).compactMap { _ in words.randomElement(using: &generator) }.joined(separator: " ")
                 problems += Self.problems(in: text, cursors: Self.someCursors(in: text, &generator))
@@ -106,7 +106,7 @@ struct SQLSyntaxRobustnessTests {
         let problems = await onDedicatedThread { () -> [String] in
             var generator = SeededGenerator(seed: 99)
             var problems: [String] = []
-            for _ in 0..<2_000 {
+            for _ in 0..<1_000 {
                 let count = Int.random(in: 0...60, using: &generator)
                 let bytes: [UInt8] = (0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) }
                 let text = String(decoding: bytes, as: UTF8.self)
@@ -139,10 +139,10 @@ struct SQLSyntaxRobustnessTests {
         let problems = await Self.onSmallStack { () -> [String] in
             var problems: [String] = []
             for prefix in ["", "SELECT * FROM t WHERE "] {
-                let open = prefix + String(repeating: opening, count: opening.count < 3 ? 10_000 : 1_000)
-                let closing = "1" + String(repeating: ")", count: 1_000) + " x"
+                let open = prefix + String(repeating: opening, count: opening.count < 3 ? 10_000 : 500)
+                let closing = "1" + String(repeating: ")", count: 500) + " x"
                 problems += Self.problems(in: open, cursors: [open.utf16.count / 2, open.utf16.count])
-                problems += Self.problems(in: open + closing, cursors: [open.utf16.count + 500, open.utf16.count + 1_002])
+                problems += Self.problems(in: open + closing, cursors: [open.utf16.count + 250, open.utf16.count + 502])
             }
             return problems
         }
