@@ -73,7 +73,7 @@ extension SyntaxReader {
             if acceptPhrase(CompletionKeywords.matchModes) != nil { offer(.keywords) }
         default:
             if atEnd || word == ")" || endsParentheses { return false }
-            skipAnything()
+            readAnything(context.block)
         }
         return true
     }

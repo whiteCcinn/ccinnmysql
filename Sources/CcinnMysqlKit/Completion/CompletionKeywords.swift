@@ -16,6 +16,9 @@ enum CompletionKeywords {
 
     // MARK: Words the grammar turns on
 
+    /// No keyword is longer; longer words are names without a look.
+    static let longestWord = 32
+
     /// Words that are never an unquoted name of a table or column; every other word may be one (`status`, `date`).
     static let endsName: Set<String> = SQLKeywords.reservedEverywhere.union(["EXCEPT", "INTERSECT", "LATERAL", "RETURNING", "WINDOW"])
 
@@ -36,6 +39,9 @@ enum CompletionKeywords {
 
     /// Words before an operand that belong to it.
     static let operandPrefixes: Set<String> = words("ALL BINARY DISTINCT DISTINCTROW PRIOR")
+
+    /// Reserved words between operands.
+    static let operatorWords: Set<String> = words("BETWEEN COLLATE DIV IN IS LIKE MOD REGEXP RLIKE")
 
     /// Words that make one literal with the string after them (`DATE '2024-01-01'`); so do character set introducers
     /// (`_utf8mb4'x'`).
@@ -148,8 +154,9 @@ enum CompletionKeywords {
     """)
     /// The other side of a comparison starts.
     static let comparandStarters: [String] = list("""
-    NULL, TRUE, FALSE, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIME, INTERVAL, CASE, ANY, ALL, SOME, NOT, BINARY, CURRENT_USER
+    NULL, TRUE, FALSE, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIME, CASE, INTERVAL, NOT, BINARY, CURRENT_USER
     """)
+    static let quantifiers: [String] = list("ANY, ALL, SOME")
     static let comparisons: [String] = list("""
     IN, LIKE, IS NULL, IS NOT NULL, BETWEEN, NOT IN, NOT LIKE, NOT BETWEEN, REGEXP, NOT REGEXP, RLIKE, IS TRUE, IS FALSE, IS NOT TRUE, \
     IS NOT FALSE
@@ -259,6 +266,10 @@ enum CompletionKeywords {
     static let showsOfDatabase: Set<String> = Set(list("""
     TABLES, FULL TABLES, TABLE STATUS, OPEN TABLES, TRIGGERS, FULL TRIGGERS, EVENTS
     """))
+    static let showsWithFilter: Set<String> = Set(list("""
+    DATABASES, SCHEMAS, VARIABLES, GLOBAL VARIABLES, SESSION VARIABLES, LOCAL VARIABLES, STATUS, GLOBAL STATUS, SESSION STATUS, \
+    PROCEDURE STATUS, FUNCTION STATUS, CHARACTER SET, COLLATION, INDEX STATISTICS
+    """))
     static let showFilters: [String] = list("LIKE, WHERE")
     static let showDatabases: [String] = list("FROM, IN, LIKE, WHERE")
     static let engineReports: [String] = list("STATUS, MUTEX, LOGS")
@@ -283,11 +294,12 @@ enum CompletionKeywords {
     static let beginTargets = KeywordPhrases("WORK, NOT ATOMIC")
     static let commitOptions = KeywordPhrases("WORK, AND CHAIN, AND NO CHAIN, RELEASE, NO RELEASE")
     static let rollbackOptions = KeywordPhrases("TO SAVEPOINT, TO, WORK, AND CHAIN, AND NO CHAIN, RELEASE, NO RELEASE")
+    static let releaseTargets = KeywordPhrases("SAVEPOINT")
     static let flushTargets = KeywordPhrases("""
     TABLES, PRIVILEGES, LOGS, STATUS, TABLES WITH READ LOCK, TABLE, HOSTS, BINARY LOGS, ENGINE LOGS, ERROR LOGS, GENERAL LOGS, \
     SLOW LOGS, RELAY LOGS, USER_RESOURCES, OPTIMIZER_COSTS, LOCAL, NO_WRITE_TO_BINLOG
     """)
-    static let afterFlushTable: [String] = list("WITH READ LOCK, FOR EXPORT")
+    static let afterFlushTable = KeywordPhrases("WITH READ LOCK, FOR EXPORT")
     static let lockTargets = KeywordPhrases("TABLES, TABLE, INSTANCE FOR BACKUP")
     static let unlockTargets = KeywordPhrases("TABLES, TABLE, INSTANCE")
     static let lockModes = KeywordPhrases("READ, WRITE, READ LOCAL, LOW_PRIORITY WRITE")
@@ -298,16 +310,15 @@ enum CompletionKeywords {
         "OPTIMIZE": list("NOWAIT, WAIT"),
     ]
 
-    static let privileges: [String] = list("""
-    SELECT, INSERT, UPDATE, DELETE, ALL PRIVILEGES, CREATE, ALTER, DROP, INDEX, EXECUTE, REFERENCES, CREATE VIEW, SHOW VIEW, TRIGGER, \
+    static let privileges = KeywordPhrases("""
+    SELECT, INSERT, UPDATE, DELETE, ALL PRIVILEGES, ALL, CREATE, ALTER, DROP, INDEX, EXECUTE, REFERENCES, CREATE VIEW, SHOW VIEW, TRIGGER, \
     EVENT, CREATE ROUTINE, ALTER ROUTINE, CREATE TEMPORARY TABLES, LOCK TABLES, USAGE, PROCESS, RELOAD, SHUTDOWN, SUPER, FILE, \
     SHOW DATABASES, REPLICATION CLIENT, REPLICATION SLAVE, CREATE USER, CREATE ROLE, DROP ROLE, GRANT OPTION, PROXY
     """)
-    static let afterPrivilege: [String] = list("ON, TO, FROM")
     static let grantObjects: [String] = list("TABLE, FUNCTION, PROCEDURE")
     static let afterGrantObject: [String] = list("TO")
     static let afterRevokeObject: [String] = list("FROM")
-    static let grantOptions: [String] = list("WITH GRANT OPTION, WITH ADMIN OPTION, AS, REQUIRE SSL")
+    static let grantOptions = KeywordPhrases("WITH GRANT OPTION, WITH ADMIN OPTION, AS, REQUIRE SSL")
 
     // MARK: Definitions
 
@@ -342,6 +353,7 @@ enum CompletionKeywords {
     static let indexOptions: [String] = list("""
     USING BTREE, USING HASH, COMMENT, VISIBLE, INVISIBLE, KEY_BLOCK_SIZE, WITH PARSER, ALGORITHM, LOCK
     """)
+    static let characterSetOption = KeywordPhrases("CHARACTER SET, CHARSET")
     static let databaseOptions = KeywordPhrases("""
     CHARACTER SET, COLLATE, DEFAULT CHARACTER SET, DEFAULT COLLATE, CHARSET, DEFAULT CHARSET, ENCRYPTION, READ ONLY, COMMENT
     """)
@@ -408,7 +420,7 @@ enum CompletionKeywords {
     static let alterAlgorithms: [String] = list("INSTANT, INPLACE, COPY, DEFAULT, NOCOPY")
     static let alterLocks: [String] = list("NONE, SHARED, DEFAULT, EXCLUSIVE")
 
-    static let accountOptions: [String] = list("""
+    static let accountOptions = KeywordPhrases("""
     IDENTIFIED BY, IDENTIFIED WITH, REQUIRE SSL, PASSWORD EXPIRE, ACCOUNT LOCK, ACCOUNT UNLOCK, DEFAULT ROLE
     """)
 }

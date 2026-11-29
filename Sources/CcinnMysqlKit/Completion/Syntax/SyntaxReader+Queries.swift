@@ -93,20 +93,20 @@ extension SyntaxReader {
         let isRecursive = accept("RECURSIVE")
         repeat {
             offer(.nothing)
-            guard isName else { return }
+            // `WITH | AS (…)`: the name is still to be written.
+            guard isName || word == "AS" else { return }
             readCommonTable(block, isRecursive: isRecursive)
         } while accept(",")
     }
 
     private mutating func readCommonTable(_ block: Int, isRecursive: Bool) {
         let start = index
-        let name = source.name(at: index)
-        next()
+        let name = acceptName()
         offer(.keywords, ["AS"])
-        let columns: [String]? = word == "(" ? readNames { _ in .nothing } : nil
+        let columns: [String]? = word == "(" && !opensQuery(at: index) ? readNames { _ in .nothing } : nil
         offer(.keywords, ["AS"])
-        var table = SQLOutline.CommonTable(name: name, columns: columns, body: nil, range: range(from: start), isRecursive: isRecursive)
-        if accept("AS") {
+        var table = SQLOutline.CommonTable(name: name ?? "", columns: columns, body: nil, range: range(from: start), isRecursive: isRecursive)
+        if accept("AS") || word == "(" {
             offer(.nothing)
             readParentheses { (reader: inout SyntaxReader) -> Void in
                 reader.offer(.keywords, CompletionKeywords.queryStarters)
@@ -118,7 +118,7 @@ extension SyntaxReader {
             }
         }
         table.range = range(from: start)
-        blocks[block].commonTables.append(table)
+        if name != nil { blocks[block].commonTables.append(table) }
     }
 
     // MARK: SELECT
@@ -140,10 +140,18 @@ extension SyntaxReader {
             next()
             context.openers = []
         }
+        // Between items the comma may be missing: `SELECT a | b, c`.
         repeat {
             readOutput(block, context)
             context.openers = []
-        } while accept(",")
+        } while accept(",") || startsOutput
+    }
+
+    private var startsOutput: Bool {
+        switch source.kind(at: index) {
+        case .string, .number, .variable: true
+        default: isName || word == "CASE" || word == "("
+        }
     }
 
     /// One item of a SELECT or RETURNING list, with its alias.
@@ -259,11 +267,11 @@ extension SyntaxReader {
             return true
         }
         if CompletionKeywords.setOperators.contains(word) || startsStatement || endsQuery { return false }
-        if startsJoin {
-            readJoins(block, SourceList(followers: followers(CompletionKeywords.afterSource, block)))
+        let keywords = followers(CompletionKeywords.afterSource, block)
+        if startsJoin || (word == "," && !blocks[block].sources.isEmpty) {
+            readJoins(block, SourceList(followers: keywords))
         } else {
-            skipAnything()
-            offer(.keywords, followers(CompletionKeywords.afterSource, block))
+            readUnknown(block, followers: keywords)
         }
         return true
     }
@@ -288,6 +296,7 @@ extension SyntaxReader {
     /// A statement starts here, its `;` missing before it.
     var startsStatement: Bool {
         if CompletionKeywords.reservedStatementStarts.contains(word) { return true }
+        if word == "REPLACE" { return word(after: 1) == "INTO" }
         return word == "WITH" && (word(after: 1) == "RECURSIVE" || (source.isName(at: index + 1) && ["AS", "("].contains(word(after: 2))))
     }
 

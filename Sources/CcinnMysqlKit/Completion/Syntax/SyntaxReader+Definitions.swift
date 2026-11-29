@@ -468,7 +468,7 @@ extension SyntaxReader {
             switch option {
             case "RETURNS":
                 readDataType(CompletionKeywords.dataTypes)
-                if acceptPhrase(KeywordPhrases("CHARACTER SET, CHARSET")) != nil { readCharacterSet() }
+                if acceptPhrase(CompletionKeywords.characterSetOption) != nil { readCharacterSet() }
             case "COMMENT":
                 offer(.nothing)
                 next()
@@ -510,17 +510,26 @@ extension SyntaxReader {
             case "DO":
                 expectBody(nesting: .statement, parent: nil)
                 return
-            case "ON SCHEDULE AT", "ON SCHEDULE EVERY", "STARTS", "ENDS":
-                var state = ExpressionContext(clause: .other, block: block)
-                state.startsItem = false
-                state.followers = ["STARTS", "ENDS", "ON COMPLETION PRESERVE", "DO"]
-                readExpression(state)
-                if CompletionKeywords.intervalUnitWords.contains(word) { next() }
+            case "ON SCHEDULE EVERY":
+                readEventInterval(block)
+            case "ON SCHEDULE AT", "STARTS", "ENDS":
+                var context = ExpressionContext(clause: .other, block: block)
+                context.startsItem = false
+                context.followers = ["STARTS", "ENDS", "ON COMPLETION PRESERVE", "DO"]
+                readExpression(context)
             default:
                 if index == position { skipAnything() }
             }
         }
         offer(.keywords, CompletionKeywords.eventOptions.texts)
+    }
+
+    /// `EVERY 1 DAY`, `EVERY '1:30' HOUR_MINUTE`.
+    private mutating func readEventInterval(_ block: Int) {
+        offer(.operand(CompletionPosition.Operand(clause: .other, startsItem: false)), CompletionKeywords.valueStarters)
+        if word == "(" { readCheck(block) } else { next() }
+        offer(.intervalUnit, CompletionKeywords.intervalUnits)
+        if CompletionKeywords.intervalUnitWords.contains(word) { next() }
     }
 
     private mutating func readDatabaseOptions() {
@@ -541,8 +550,15 @@ extension SyntaxReader {
         repeat {
             offer(.nothing)
             readAccountName()
-            offer(.keywords, CompletionKeywords.accountOptions)
-            while !atEnd, word != ",", word != ";" { skipAnything() }
+            offer(.keywords, CompletionKeywords.accountOptions.texts)
+            while !atEnd, word != ",", word != ";" {
+                if acceptPhrase(CompletionKeywords.accountOptions) != nil {
+                    offer(.nothing)
+                } else if !atEnd {
+                    skipAnything()
+                    offer(.keywords, CompletionKeywords.accountOptions.texts)
+                }
+            }
         } while accept(",")
     }
 

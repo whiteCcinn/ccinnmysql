@@ -55,6 +55,8 @@ struct ExpressionState {
     var isEquality: Bool
     /// A comparison of the current predicate has begun (`a = |`).
     var isCompared = false
+    /// `a = |`: ANY, SOME and ALL may start the other side.
+    var allowsQuantifier = false
     /// Operands read on this side of the comparison: a side of one operand can be a column.
     var sideOperands = 0
     /// The last operand, when it is a column.
@@ -100,6 +102,7 @@ struct ExpressionState {
         startsItem = false
         comparedWith = path
         isEquality = path != nil && equality
+        allowsQuantifier = false
         summary.path = nil
         summary.star = nil
         summary.isEmpty = false
@@ -197,11 +200,12 @@ extension SyntaxReader {
     private func operandKeywords(_ state: ExpressionState, _ context: ExpressionContext) -> [String] {
         var keywords: [String] = state.isAtStart ? context.openers : []
         if state.cases.last?.part == .value, state.sideOperands == 0 { keywords.append("WHEN") }
-        if context.clause == .set || context.clause == .values, context.call == nil { keywords.append("DEFAULT") }
+        if state.isAtStart, context.call == nil, context.clause == .set || context.clause == .values { keywords.append("DEFAULT") }
         if state.startsItem, state.isCondition(in: context) {
             keywords += CompletionKeywords.predicateStarters
-        } else if state.isCompared {
+        } else if state.isCompared, state.sideOperands == 0, !state.awaitsUnit {
             keywords += CompletionKeywords.comparandStarters
+            if state.allowsQuantifier { keywords += CompletionKeywords.quantifiers }
         } else {
             keywords += CompletionKeywords.valueStarters
         }
@@ -211,6 +215,7 @@ extension SyntaxReader {
     private func continuationKeywords(_ state: ExpressionState, _ context: ExpressionContext) -> [String] {
         if state.awaitsUnit { return CompletionKeywords.intervalUnits }
         if state.awaitsBetweenAnd { return ["AND"] }
+        if state.summary.star != nil { return context.followers.filter { $0 != "AS" } }
         let followers: [String]
         switch state.cases.last?.part {
         case .value: followers = ["WHEN"]
@@ -363,7 +368,10 @@ extension SyntaxReader {
             state.finishOperand()
             return true
         }
-        return false
+        // `WHERE | IN (SELECT …)`: the operand is still to be written.
+        guard CompletionKeywords.operatorWords.contains(current) else { return false }
+        state.finishOperand()
+        return true
     }
 
     /// `DATE '…'`, `_utf8mb4'…'`.
@@ -407,7 +415,7 @@ extension SyntaxReader {
                 next()
                 return true
             case "(":
-                skipParentheses()
+                readAnything(context.block)
                 return true
             default:
                 return false
@@ -425,8 +433,10 @@ extension SyntaxReader {
         switch text {
         case "=", "<=>", "<>", "!=":
             state.expectOperand(comparedWith: state.column, isEquality: true, isComparison: true)
+            state.allowsQuantifier = true
         case "<", ">", "<=", ">=":
             state.expectOperand(comparedWith: state.column, isComparison: true)
+            state.allowsQuantifier = true
         case "&&", "||":
             state.expectPredicate()
         case "?", "}":
@@ -635,8 +645,31 @@ extension SyntaxReader {
             items.openers = []
             if accept(",") { continue }
             if atEnd || word == ")" || endsParentheses { return nil }
-            skipAnything()
+            readAnything(context.block)
         }
+    }
+
+    /// Passes one token that nobody knows. In parentheses, queries are read all the same.
+    mutating func readAnything(_ block: Int) {
+        guard word == "(" else {
+            next()
+            return
+        }
+        var context = ExpressionContext(clause: .other, block: block)
+        context.startsItem = false
+        readParentheses { (reader: inout SyntaxReader) -> Void in reader.readQueryOrList(context) }
+    }
+
+    /// Reads on where a clause ended before something unknown (an operator is missing, a name is), up to a word that can
+    /// end an expression.
+    mutating func readUnknown(_ block: Int, followers: [String]) {
+        let start = index
+        var context = ExpressionContext(clause: .other, block: block)
+        context.startsItem = false
+        context.followers = followers
+        readExpression(context)
+        if index == start { readAnything(block) }
+        offer(.keywords, followers)
     }
 
     /// A query starts here. `VALUES(a)` in an assignment is the function.

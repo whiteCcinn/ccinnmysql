@@ -11,7 +11,10 @@ struct CompletionPositionTests {
         Self.check("""
         SELECT * FROM t WHERE | => operand(where) item ; ^NOT, EXISTS, CASE, -AND, -IN
         SELECT * FROM t WHERE a | => keywords ; ^IN, LIKE, IS NULL, BETWEEN, AND, OR, GROUP BY, ORDER BY, LIMIT, -CASE
-        SELECT * FROM t WHERE a = | => operand(where) cmp=a eq ; NULL, TRUE, CASE, -AND
+        SELECT * FROM t WHERE a = | => operand(where) cmp=a eq ; ^NULL, TRUE, CASE, ANY, -AND
+        SELECT * FROM t WHERE a LIKE | => operand(where) cmp=a ; -ANY
+        SELECT * FROM t WHERE a = 1 + | => operand(where) ; -ANY
+        SELECT * FROM t WHERE a > NOW() - INTERVAL | => operand(where) ; -ANY
         SELECT * FROM t WHERE a = 1 | => keywords ; ^AND, OR, GROUP BY, ORDER BY, LIMIT, UNION ALL, -CASE, -WHERE
         SELECT * FROM t WHERE a = 1 AND | => operand(where) item
         SELECT * FROM t WHERE a = 1 OR b | => keywords ; ^IN
@@ -192,7 +195,7 @@ struct CompletionPositionTests {
         SELECT a, | => operand(select) item listed=a ; -DISTINCT
         SELECT a, | , b, t.c, f(d) FROM t => operand(select) item listed=a,b,t.c
         SELECT a, cu|, b FROM t => operand(select) item listed=a,b
-        SELECT * | => keywords ; ^FROM
+        SELECT * | => keywords ; ^FROM, -AS, -LIKE
         SELECT t.* | => keywords ; ^FROM
         SELECT a AS | => nothing
         SELECT a AS x | => keywords ; ^FROM, -AS
@@ -519,7 +522,10 @@ struct CompletionPositionTests {
         CREATE PROCEDURE p() BEGIN SELECT | FROM t => operand(select) item @1
         CREATE FUNCTION f(a INT) RETURNS | => dataType
         CREATE EVENT e ON | => keywords ; ^SCHEDULE EVERY
+        CREATE EVENT e ON SCHEDULE EVERY | => operand(other)
+        CREATE EVENT e ON SCHEDULE EVERY 1 | => unit ; DAY
         CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO | => statementStart
+        CREATE USER 'a'@'%' IDENTIFIED | => keywords ; BY, WITH
         IF a = 1 THEN SELECT * FROM | => table.from
         BEGIN | => statementStart ; WORK, SELECT
         DECLARE x | => dataType
@@ -579,6 +585,7 @@ struct CompletionPositionTests {
         DROP | => keywords ; ^TABLE, VIEW, INDEX, DATABASE, PROCEDURE
         DROP TABLE | => table.target ; ^IF EXISTS
         DROP TABLE IF EXISTS | => table.target ; none
+        DROP TABLE IF | => keywords ; ^EXISTS
         DROP TABLE a, | => table.target
         DROP TABLE a | => keywords ; CASCADE
         DROP TEMPORARY TABLE | => table.target
@@ -634,6 +641,8 @@ struct CompletionPositionTests {
         SHOW VARIABLES | => keywords ; ^LIKE, WHERE, -FROM
         SHOW GLOBAL | => keywords ; VARIABLES, STATUS
         SHOW GRANTS | => keywords ; FOR
+        SHOW FULL PROCESSLIST | => nothing
+        SHOW WARNINGS | => keywords ; ^LIMIT
         SHOW PROCEDURE STATUS | => keywords ; ^LIKE
         SHOW CHARACTER SET | => keywords ; LIKE
         """)
@@ -653,7 +662,8 @@ struct CompletionPositionTests {
         SET NAMES | => characterSet
         SET NAMES utf8mb4 | => keywords ; ^COLLATE
         SET CHARACTER SET | => characterSet
-        SET SESSION | => keywords ; TRANSACTION ISOLATION LEVEL
+        SET SESSION | => keywords ; TRANSACTION ISOLATION LEVEL, -NAMES
+        SET GLOBAL max_connections | => nothing
         SET TRANSACTION | => keywords ; ISOLATION LEVEL, READ ONLY
         SET SESSION TRANSACTION ISOLATION LEVEL | => keywords ; ^REPEATABLE READ, READ COMMITTED
         SET sql_mode = | => operand(other) ; ^DEFAULT
@@ -699,6 +709,7 @@ struct CompletionPositionTests {
         FLUSH TABLES | => table.target ; ^WITH READ LOCK
         FLUSH TABLES orders, us| => table.target
         FLUSH TABLES a | => keywords ; ^WITH READ LOCK
+        FLUSH TABLES a, b WITH | => keywords ; ^READ LOCK
         ANALYZE TABLE | => table.target
         OPTIMIZE TABLE a, | => table.target
         CHECK TABLE a | => keywords ; QUICK
@@ -708,6 +719,9 @@ struct CompletionPositionTests {
         GRANT | => keywords ; ^SELECT, INSERT, ALL PRIVILEGES
         GRANT SELECT | => keywords ; ^ON
         GRANT SELECT, | => keywords ; ^SELECT
+        GRANT ALL | => keywords ; ^PRIVILEGES, ON
+        GRANT SELECT ON t TO 'a'@'%' | => keywords ; ^WITH GRANT OPTION
+        GRANT SELECT ON t TO 'a'@'%' WITH | => keywords ; ^GRANT OPTION
         GRANT SELECT ON us| => table.target
         GRANT SELECT ON shop.| => member(shop).table.target
         GRANT SELECT ON t | => keywords ; ^TO

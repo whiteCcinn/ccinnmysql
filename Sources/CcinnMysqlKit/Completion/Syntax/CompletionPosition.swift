@@ -11,9 +11,10 @@ struct CompletionPosition: Sendable, Equatable {
     struct Operand: Sendable, Equatable {
         var clause: Clause
         /// The first operand of its clause or list item (right after ON, WHERE, AND, BY, a comma, …): a predicate, a
-        /// sort key or an output starts here.
+        /// sort key or an output starts here. Not in the arguments of a call, nor among the values of IN.
         var startsItem: Bool
-        /// The column on the other side of a comparison (`o.status = |`, `o.id IN (|`), as written.
+        /// The column on the other side of a comparison (`o.status = |`, `o.id IN (|`, `CASE o.status WHEN |`), or the one
+        /// written to (`SET status = |`, the column listed at this place of `VALUES (|`), as written.
         var comparedWith: [String]?
         /// The comparison is `=`, `<=>`, `<>` or `!=` (or `IN`).
         var isEquality = false
@@ -70,13 +71,17 @@ struct CompletionPosition: Sendable, Equatable {
         case index(table: [String])
         /// After a dot. `path` is what stands before it, unquoted.
         case member(path: [String], of: Member)
+        /// The types are in `keywords`.
         case dataType
+        /// The names are `CompletionKeywords.characterSets`; `keywords` may add DEFAULT.
         case characterSet
+        /// The names are `CompletionKeywords.collations`.
         case collation
+        /// The names are `CompletionKeywords.engines`.
         case engine
-        /// `INTERVAL 1 |`, `EXTRACT(|`, `TIMESTAMPDIFF(|`.
+        /// `INTERVAL 1 |`, `EXTRACT(|`, `TIMESTAMPDIFF(|`. The units are in `keywords`.
         case intervalUnit
-        /// `OVER |`, `WINDOW` references: names of the block's windows.
+        /// `OVER |`, `OVER (|`: names of the block's windows, and `keywords`.
         case window
     }
 

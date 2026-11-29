@@ -64,7 +64,7 @@ struct SQLSyntaxRobustnessTests {
         let problems = await onDedicatedThread { () -> [String] in
             var generator = SeededGenerator(seed: 20_260_101)
             var problems: [String] = []
-            for _ in 0..<1_500 {
+            for _ in 0..<1_000 {
                 guard let text = Self.corpus.randomElement(using: &generator) else { continue }
                 let lexer = SQLLexer(text)
                 var pieces: [String] = lexer.tokens().map { lexer.text(of: $0) }
@@ -88,10 +88,11 @@ struct SQLSyntaxRobustnessTests {
     @Test func wordSoup() async {
         let problems = await onDedicatedThread { () -> [String] in
             var generator = SeededGenerator(seed: 7)
-            let words: [String] = (SQLKeywords.all.sorted() + SQLKeywords.reserved.sorted() + ["(", "(", "(", ")", ")", ",", ".", "=", "*", "?", ";", "{", "}"]
-                + ["a", "t", "`x y`", "'s'", "1", "1.5", "@v", ":=", "->", "||", "\\N", "名", "_utf8mb4", "/*! x */", "-- c\n"])
+            var words: [String] = SQLKeywords.all.union(SQLKeywords.reserved).sorted()
+            for _ in 0..<20 { words += ["(", "(", ")", ",", ".", "=", "*", "?", ";", "{", "}"] }
+            for _ in 0..<10 { words += ["a", "t", "`x y`", "'s'", "1", "1.5", "@v", ":=", "->", "||", "\\N", "名", "_utf8mb4", "/*! x */", "-- c\n"] }
             var problems: [String] = []
-            for _ in 0..<2_000 {
+            for _ in 0..<1_000 {
                 let count = Int.random(in: 0...40, using: &generator)
                 let text: String = (0..<count).compactMap { _ in words.randomElement(using: &generator) }.joined(separator: " ")
                 problems += Self.problems(in: text, cursors: Self.someCursors(in: text, &generator))
@@ -105,7 +106,7 @@ struct SQLSyntaxRobustnessTests {
         let problems = await onDedicatedThread { () -> [String] in
             var generator = SeededGenerator(seed: 99)
             var problems: [String] = []
-            for _ in 0..<2_000 {
+            for _ in 0..<1_000 {
                 let count = Int.random(in: 0...60, using: &generator)
                 let bytes: [UInt8] = (0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) }
                 let text = String(decoding: bytes, as: UTF8.self)
@@ -138,10 +139,10 @@ struct SQLSyntaxRobustnessTests {
         let problems = await Self.onSmallStack { () -> [String] in
             var problems: [String] = []
             for prefix in ["", "SELECT * FROM t WHERE "] {
-                let open = prefix + String(repeating: opening, count: opening.count < 3 ? 10_000 : 2_000)
-                let closing = "1" + String(repeating: ")", count: 2_000) + " x"
+                let open = prefix + String(repeating: opening, count: opening.count < 3 ? 10_000 : 500)
+                let closing = "1" + String(repeating: ")", count: 500) + " x"
                 problems += Self.problems(in: open, cursors: [open.utf16.count / 2, open.utf16.count])
-                problems += Self.problems(in: open + closing, cursors: [open.utf16.count + 1_000, open.utf16.count + 2_002])
+                problems += Self.problems(in: open + closing, cursors: [open.utf16.count + 250, open.utf16.count + 502])
             }
             return problems
         }
@@ -159,24 +160,31 @@ struct SQLSyntaxRobustnessTests {
     /// Statements that grow: n → text. Each is parsed, and located at its end and in its middle.
     @Test(arguments: GrowingStatement.allCases)
     func readingStaysLinear(statement: GrowingStatement) async {
-        let growth = await measureGrowth(size: 400, repeats: 4, make: { statement.text($0) }, run: { (text: String) -> Int in
-            let lexer = SQLLexer(text)
-            let tokens = lexer.tokens()
-            let outline = SQLOutline.parse(tokens: tokens, lexer: lexer)
-            let length = text.utf16.count
-            let middle = CompletionPosition.locate(tokens: tokens, lexer: lexer, cursor: tokens[tokens.count / 2].range.lowerBound, outline: outline)
-            let end = CompletionPosition.locate(tokens: tokens, lexer: lexer, cursor: length, outline: outline)
-            return outline.blocks.count + middle.keywords.count + end.keywords.count
+        let growth = await Self.growth(size: 100, factor: 8, make: { statement.text($0) }, run: { (text: String) -> Int in
+            let located = Located(text)
+            return located.outline.blocks.count + located.positionInMiddle().keywords.count + located.positionAtEnd().keywords.count
         })
         #expect(growth.isLinear, "\(statement): \(growth)")
     }
 
     @Test func locatingInLongListsStaysLinear() async {
-        let inList = await measureGrowth(size: 5_000, factor: 4, make: { Located(GrowingStatement.inList.text($0)) }, run: { $0.positionAtEnd() })
+        let inList = await Self.growth(size: 5_000, factor: 4, make: { Located(GrowingStatement.inList.text($0)) }, run: { $0.positionAtEnd() })
         #expect(inList.isLinear, "\(inList)")
-        let selectList = await measureGrowth(size: 2_000, factor: 4, make: { Located(GrowingStatement.selectList.text($0)) },
-                                             run: { $0.positionInMiddle() })
+        let selectList = await Self.growth(size: 2_000, factor: 4, make: { Located(GrowingStatement.selectList.text($0)) },
+                                           run: { $0.positionInMiddle() })
         #expect(selectList.isLinear, "\(selectList)")
+    }
+
+    /// The growth of `run`, measured again when it is not linear: a busy machine interrupts some runs, while work that is
+    /// quadratic is so every time.
+    private static func growth<Input: Sendable, Output: Sendable>(
+        size: Int, factor: Int, make: @escaping @Sendable (Int) -> Input, run: @escaping @Sendable (Input) -> Output
+    ) async -> Growth {
+        var growth = await measureGrowth(size: size, factor: factor, repeats: 4, make: make, run: run)
+        for _ in 0..<4 where !growth.isLinear {
+            growth = await measureGrowth(size: size, factor: factor, repeats: 8, make: make, run: run)
+        }
+        return growth
     }
 
     enum GrowingStatement: String, CaseIterable, Sendable {

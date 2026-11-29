@@ -104,11 +104,11 @@ struct SyntaxReader {
         if atEnd {
             let longer = candidates.filter { phrases.words[$0].count > length }
             let rests = longer.map { (candidate: Int) -> String in phrases.words[candidate].dropFirst(length).joined(separator: " ") }
-            if let matched, phrases.words[matched].count == length {
-                continuations = rests
-            } else {
+            guard let matched, phrases.words[matched].count == length else {
                 offer(.keywords, rests)
+                return nil
             }
+            continuations = rests
         }
         guard let matched else { return nil }
         // The words past the longest whole phrase may mean something else.
@@ -197,7 +197,7 @@ struct SyntaxReader {
                     reader.offer(.keywords, followers)
                 } else if reader.accept(",") {
                     reader.offer(slot(names))
-                } else if reader.endsParentheses {
+                } else if reader.endsParentheses || reader.word == "AS" {
                     return
                 } else {
                     reader.skipAnything()

@@ -171,7 +171,13 @@ extension SyntaxReader {
                 readAssignments(block, followers: CompletionKeywords.afterAssignment)
             default:
                 if word == ";" || startsStatement { return }
-                skipAnything()
+                if startsJoin {
+                    readJoins(block, SourceList(followers: CompletionKeywords.afterUpdateSource))
+                } else if word == ")" {
+                    next()
+                } else {
+                    readUnknown(block, followers: CompletionKeywords.afterAssignment)
+                }
             }
         }
     }
