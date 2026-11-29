@@ -28,6 +28,8 @@ struct JoinPartner: Sendable, Hashable {
 struct JoinConditions {
     let schema: SchemaSnapshot
 
+    /// How many sources, the nearest ones, are looked at for joins.
+    static let maxSources = 32
     /// How many tables found by name alone are offered.
     static let maxInferredPartners = 20
     private static let foreignKeyConfidence = 40
@@ -115,7 +117,7 @@ struct JoinConditions {
     private func references(from columns: ScopeColumns, to target: ScopeColumns, of table: String) -> [(reference: String, target: String)] {
         var result: [(reference: String, target: String)] = []
         let entities = Set(NamingHeuristics.withSingulars(NamingHeuristics.snakeCase(table)))
-        for column in columns.list {
+        for column in columns.list where column.key.hasSuffix("id") {
             guard let name = NamingHeuristics.stems(of: column.name), name.keyWord == "id", name.stems.contains(where: entities.contains) else { continue }
             if let key = target.column(withKey: "id") ?? target.column(withKey: column.key) { result.append((column.name, key.name)) }
         }
@@ -172,7 +174,7 @@ struct JoinConditions {
             guard key != table, relationships(of: key).isEmpty, result.count < Self.maxInferredPartners else { return }
             result.append(JoinPartner(table: key, condition: JoinCondition(pairs: [.init(joined: joined, source: own)], confidence: confidence)))
         }
-        for column in source.columns.list {
+        for column in source.columns.list where column.key.hasSuffix("id") {
             for name in referredTables(by: column.name) {
                 guard let target = index.relation(named: name), let columns = schema.columnsByTable[TableKey(database: table.database, table: target.name)]
                 else { continue }

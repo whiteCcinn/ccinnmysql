@@ -47,8 +47,11 @@ struct CompletionContext: Sendable {
         token.kind == .punctuation && lexer.units.indices.contains(token.range.lowerBound) && lexer.units[token.range.lowerBound] == unit
     }
 
-    /// `(` follows the name: what it names is a call already.
-    var isFollowedByCall: Bool { nextToken.map { isPunctuation($0, 0x28) && $0.range.lowerBound == replacementRange.upperBound } ?? false }
+    /// `(` follows the name on its line: what it names is a call already.
+    var isFollowedByCall: Bool {
+        guard let next = nextToken, isPunctuation(next, 0x28), next.range.lowerBound >= replacementRange.upperBound else { return false }
+        return lexer.units[replacementRange.upperBound..<next.range.lowerBound].allSatisfy { $0 == 0x20 || $0 == 0x09 }
+    }
 
     /// The keyword in upper case; `nil` for any other token.
     func word(of token: SQLToken) -> String? { token.kind == .keyword ? lexer.text(of: token).uppercased() : nil }

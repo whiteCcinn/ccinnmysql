@@ -6,7 +6,8 @@ extension CandidateCollector {
     // MARK: Tables
 
     mutating func addTables(_ role: CompletionPosition.TableRole) {
-        autoOpen = .immediately
+        // `FROM (|`: more often a query than a table, so the list waits for a letter.
+        autoOpen = opensQuery ? .whenTyping : .immediately
         let writer = tableWriter(role)
         let finish: CompletionPart.Finish = { (item: CompletionItem, _: String) -> CompletionItem in writer.written(item) }
         if role == .from || role == .join { addCommonTables(writer) }
@@ -29,6 +30,8 @@ extension CandidateCollector {
         // Once a few letters say so: they are rarer than tables.
         if role == .from || role == .join { add(FunctionItems.tables, relevance: CompletionRelevance.function, minimumPrefix: 2, finish: functionFinish) }
     }
+
+    private var opensQuery: Bool { context.position.keywords.first == "SELECT" && context.position.slot != .explainTarget }
 
     private mutating func addCommonTables(_ writer: TableWriter) {
         for table in scope.visibleCommonTables(in: context.position.block) {
@@ -171,7 +174,7 @@ extension CandidateCollector {
         let usesAliases = context.options.addsTableAliases || sources.contains { $0.alias != nil }
         let present = Set(sources.compactMap { scope.baseTable(of: $0, in: context.position.block) })
         // The nearest source first: joins usually continue from it.
-        for source in sources.reversed() {
+        for source in sources.reversed().prefix(JoinConditions.maxSources) {
             guard let resolved = resolveForJoin(source), let qualifier = resolved.qualifier else { continue }
             for partner in finder.partners(of: resolved) where own.count < Self.maxJoins {
                 let isTrusted = partner.condition.confidence >= JoinCondition.trusted

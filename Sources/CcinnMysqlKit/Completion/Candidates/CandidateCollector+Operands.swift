@@ -21,7 +21,7 @@ extension CandidateCollector {
         addColumns(operand, names, comparison)
         addDefinedColumns()
         let hasColumns = hasColumnsOrSnippets
-        addQualifiers(names.sources)
+        if operand.clause != .values || context.isWidened { addQualifiers(names.sources) }
         addUnscopedColumns()
         addFunctions(operand.clause)
         if context.isWidened { addWidenedTables() }
@@ -273,7 +273,7 @@ extension CandidateCollector {
         let own = names.sources.indices.filter { names.sources[$0].level == 0 }
         guard let joined = own.last, let qualifier = names.qualifier(ofSource: joined) else { return }
         let finder = JoinConditions(schema: schema)
-        for index in own.dropLast().reversed() {
+        for index in own.dropLast().reversed().prefix(JoinConditions.maxSources) {
             guard let other = names.qualifier(ofSource: index) else { continue }
             for condition in finder.conditions(joining: names.sources[joined], to: names.sources[index]) {
                 let pairs = condition.pairs.map { (pair: JoinCondition.Pair) -> String in

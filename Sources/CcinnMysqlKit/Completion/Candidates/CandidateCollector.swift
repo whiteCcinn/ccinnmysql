@@ -120,7 +120,7 @@ struct CandidateCollector {
                 let kind: CompletionItem.Kind = isUnit ? .keyword : .dataType
                 keywords.append(CompletionItem(kind: kind, label: phrase, insertText: phrase, detail: nil, relevance: relevance))
             } else {
-                let isLikely = index == 0 && phrase == "SELECT" && isComparison
+                let isLikely = index == 0 && phrase == "SELECT" && startsQuery
                 keywords.append(KeywordItems.item(phrase, relevance: isLikely ? CompletionRelevance.likelyKeyword : relevance, isOperand: isOperand))
             }
         }
@@ -131,10 +131,11 @@ struct CandidateCollector {
         }
     }
 
-    /// `a IN (|`, `a = (|`.
-    private var isComparison: Bool {
+    /// `a IN (|`, `FROM (|`: a query is likelier than a column or a table.
+    private var startsQuery: Bool {
         switch context.position.slot {
         case let .operand(operand), let .joinCondition(operand): operand.comparedWith != nil
+        case .table: true
         default: false
         }
     }

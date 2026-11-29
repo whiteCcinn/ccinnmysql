@@ -94,7 +94,9 @@ final class CompletionSegment: Sendable {
     func marked(_ item: CompletionItem, at index: Int, _ needle: CompletionNeedle, shift: Int) -> CompletionItem {
         var item = item
         let part = matchedParts[index]
-        let matched = part.map { Self.part($0, of: item.label) } ?? Self.part(shift..<item.label.utf16.count, of: item.label)
+        let length = item.label.utf16.count
+        let shift = min(shift, length)
+        let matched = Self.part(part ?? shift..<length, of: item.label)
         let offset = part?.lowerBound ?? shift
         item.matchedRanges = CompletionMatcher.matchedRanges(in: matched, needle).map { ($0.lowerBound + offset)..<($0.upperBound + offset) }
         return item

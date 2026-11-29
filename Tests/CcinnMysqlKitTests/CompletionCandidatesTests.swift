@@ -41,6 +41,10 @@ struct CompletionCandidatesTests {
 
     @Test func selectComesFirstInASubqueryOfIn() {
         #expect(Self.labels("SELECT * FROM orders WHERE id IN (sel|").first == "SELECT")
+        #expect(Self.labels("SELECT * FROM (|").first == "SELECT")
+        #expect(Self.complete("SELECT * FROM (|").autoOpen == .whenTyping, "Return after the parenthesis is a line break")
+        #expect(Self.labels("SELECT * FROM (ord|").first == "orders", "a table may stand there too")
+        #expect(Self.labels("SELECT * FROM orders WHERE (|").first == "id", "a condition is likelier")
     }
 
     @Test func unionBranchesSeeTheirOwnTables() {
@@ -107,7 +111,8 @@ struct CompletionCandidatesTests {
         let call = Self.item("SELECT cou|(id) FROM orders", "COUNT")
         #expect(call?.insertText == "COUNT", "its parentheses follow")
         #expect(call?.caretOffset == nil)
-        #expect(Self.item("SELECT cou| (id) FROM orders", "COUNT")?.insertText == "COUNT()")
+        #expect(Self.item("SELECT cou| (id) FROM orders", "COUNT")?.insertText == "COUNT")
+        #expect(Self.item("SELECT cou|\n(SELECT 1)", "COUNT")?.insertText == "COUNT()", "on another line")
     }
 
     @Test func onlyArgumentsOutsideBracketsCount() {
