@@ -1,0 +1,1 @@
+../MySQLKitTests/FakeCluster.swift

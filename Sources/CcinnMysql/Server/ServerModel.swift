@@ -37,7 +37,8 @@ final class ServerModel {
         var autoRefreshes: Bool { [.overview, .processlist, .innodb, .replication, .status].contains(self) }
     }
 
-    unowned let workspace: WorkspaceModel
+    /// Strong, as in `SQLTabModel`: a refresh or an action can end after its window closed.
+    let workspace: WorkspaceModel
     private(set) var section: Section
     var autoRefresh = true { didSet { autoRefresh ? startAutoRefresh() : stopAutoRefresh() } }
     var lastRefreshed: Date?
@@ -70,6 +71,7 @@ final class ServerModel {
     private var refreshTask: Task<Void, Never>?
     private var loopTask: Task<Void, Never>?
     private var isRefreshing = false
+    private var isClosed = false
     private var generation: UInt64 = 0
 
     init(workspace: WorkspaceModel, section: Section) {
@@ -92,7 +94,7 @@ final class ServerModel {
 
     /// `fromTimer` refreshes are skipped while one is still running, so slow servers are never interrupted half-way.
     func refresh(fromTimer: Bool = false) {
-        if fromTimer, isRefreshing { return }
+        if isClosed || (fromTimer && isRefreshing) { return }
         refreshTask?.cancel()
         generation &+= 1
         let token = generation
@@ -168,7 +170,7 @@ final class ServerModel {
     }
 
     func startAutoRefresh() {
-        guard autoRefresh, loopTask == nil else { return }
+        guard autoRefresh, !isClosed, loopTask == nil else { return }
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
@@ -185,6 +187,7 @@ final class ServerModel {
 
     /// Stops everything when the tab closes.
     func close() {
+        isClosed = true
         stopAutoRefresh()
         refreshTask?.cancel()
     }

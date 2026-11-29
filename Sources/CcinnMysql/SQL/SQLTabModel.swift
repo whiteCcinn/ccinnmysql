@@ -145,7 +145,6 @@ final class SQLTabModel {
     }
     var selection = NSRange(location: 0, length: 0)
     private(set) var database: String? {
-        // A statement can end after the tab and its window are closed, when the workspace may be gone.
         didSet { if database != oldValue, !isClosed { workspace.completionContextDidChange() } }
     }
     private(set) var isInTransaction = false
@@ -169,10 +168,13 @@ final class SQLTabModel {
         let continuation: CheckedContinuation<Bool, Never>
     }
 
-    unowned let workspace: WorkspaceModel
+    /// Strong: a statement or an export can end after its window closed. The workspace lets go of its tabs when it shuts
+    /// down, so nothing is kept once the tab's work has ended.
+    let workspace: WorkspaceModel
     private let session: SQLSession
     private var runTask: Task<Void, Never>?
     private var stopRequested = false
+    /// The tab was closed: what still runs ends, and nothing new starts.
     @ObservationIgnored private var isClosed = false
     private var lintTask: Task<Void, Never>?
     private var editorEditPending = false
@@ -346,6 +348,8 @@ final class SQLTabModel {
     /// gbk`, a CALL, an executable comment; see `SQLLexingMode.mayBeChanged`) has them read again; otherwise
     /// NO_BACKSLASH_ESCAPES comes with every reply's status.
     private func refreshLexingMode(after sql: String) async {
+        // Reading it would open the closed session's connection again.
+        guard !isClosed else { return }
         if lexingMode == nil || sessionCharset == nil || SQLLexingMode.mayBeChanged(by: sql, readAs: effectiveLexingMode) {
             await readLexingMode()
             return
@@ -368,7 +372,7 @@ final class SQLTabModel {
         let pending = lexingModeTask
         Task { [weak self] in
             await pending?.value
-            guard let self else { return }
+            guard let self, !self.isClosed else { return }
             action(self, self.effectiveLexingMode)
         }
     }
@@ -472,12 +476,13 @@ final class SQLTabModel {
         guard isRunning else { return }
         // Do not start the remaining statements of "Run All"; the running one is stopped with KILL QUERY.
         stopRequested = true
-        Task { await session.cancel() }
+        // Not the tab: the KILL has seconds to take effect, and a window closed meanwhile need not wait for it.
+        Task { [session] in await session.cancel() }
     }
 
     /// Runs statements sequentially; stops at the first error.
     private func run(_ statements: [PlannedStatement]) {
-        guard !isRunning, !statements.isEmpty else { return }
+        guard !isRunning, !isClosed, !statements.isEmpty else { return }
         serverDiagnostics = []
         runAnchors = statements.map { statement in
             statement.editorOffset.map { $0..<($0 + max(0, statement.sql.utf16.count - statement.prefixLength)) }
@@ -543,7 +548,7 @@ final class SQLTabModel {
             database = await session.database
             if kind == .definition || kind == .use { refreshSidebar(after: sql) }
             if kind == .explain, let rowSet = outcome.rowSet { await preparePlan(outcome, rowSet) }
-            if kind == .query, let rowSet = outcome.rowSet, !rowSet.rows.isEmpty {
+            if kind == .query, !isClosed, let rowSet = outcome.rowSet, !rowSet.rows.isEmpty {
                 // Key lookup runs on the pool, after the statement, without delaying the next statement.
                 Task { await prepareEditing(outcome, rowSet) }
             }
@@ -598,7 +603,7 @@ final class SQLTabModel {
     /// After DDL: reloads the object lists of every database the statement names and drops the cached columns of its
     /// tables, so the sidebar and completion show the change.
     private func refreshSidebar(after sql: String) {
-        guard SessionContextChange.parse(sql) == nil else { return }
+        guard !isClosed, SessionContextChange.parse(sql) == nil else { return }
         workspace.schemaDidChange(after: sql, currentDatabase: database)
     }
 
@@ -677,7 +682,7 @@ final class SQLTabModel {
 
     /// Changes the session database (`USE`).
     func use(database name: String) {
-        guard !isRunning else { return }
+        guard !isRunning, !isClosed else { return }
         isRunning = true
         Task {
             defer { isRunning = false }
