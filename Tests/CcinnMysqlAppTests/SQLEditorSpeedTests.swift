@@ -45,6 +45,25 @@ struct SQLEditorSpeedTests {
         await editor.check("made a name")
     }
 
+    /// Underlines move with their text; one whose statement is edited goes, however far from the edit it is.
+    @Test func underlinesFollowTheirDiagnostics() async {
+        let text = "SELECT a, b, c, d, e FROM t WHERE x = 1 AND y FORM z;\nSELECT 2 FORM u"
+        let first = SQLDiagnostic(range: 46..<50, scope: 0..<52, severity: .error, source: .server, message: "first")
+        let second = SQLDiagnostic(range: 63..<67, scope: 54..<69, severity: .warning, source: .server, message: "second")
+        let editor = FollowedEditor(text, diagnostics: [first, second])
+        editor.harness.coordinator.diagnosticsDidChange()
+        await editor.check("marked")
+        editor.type("x", at: 53)
+        #expect(editor.harness.coordinator.diagnostics.count == 2)
+        await editor.check("moved")
+        editor.type("z", at: 8)
+        #expect(editor.harness.coordinator.diagnostics.count == 1, "the first statement changed")
+        await editor.check("one gone")
+        editor.harness.diagnostics = []
+        editor.harness.render()
+        await editor.check("none left")
+    }
+
     @Test func undoAndRedo() async {
         let editor = FollowedEditor(Self.script)
         for (position, typed) in [(10, "'"), (30, "; SELECT 2;"), (0, "/* x */"), (50, "\n\n")] {
@@ -169,7 +188,13 @@ struct SQLEditorSpeedTests {
     func randomEditing(seed: Int) async {
         var generator = SplitMix(seed: UInt64(seed) &* 101 &+ 7)
         let pieces = ["'", "\"", "`", "/*", "*/", "-- ", "\n", ";", " ", "a", "SELECT", "1.5", "x'41'", "@v", "(", "count(", "名", "\u{1F600}", "\r\n", "\nDELIMITER //\n", "//"]
-        let editor = FollowedEditor(String(repeating: Self.script, count: 1 + seed * 10))
+        let marks: [Range<Int>] = [3..<9, 20..<31, 60..<64, 90..<100]
+        let diagnostics = marks.enumerated().map { (index: Int, range: Range<Int>) -> SQLDiagnostic in
+            SQLDiagnostic(range: range, scope: max(0, range.lowerBound - 15)..<(range.upperBound + 10), severity: index == 0 ? .warning : .error,
+                          source: index < 2 ? .local : .server, message: "m")
+        }
+        let editor = FollowedEditor(String(repeating: Self.script, count: 1 + seed * 10), diagnostics: diagnostics)
+        editor.harness.coordinator.diagnosticsDidChange()
         for step in 0..<70 {
             let location = Int.random(in: 0...editor.length, using: &generator)
             let removed = min(editor.length - location, Int.random(in: 0...6, using: &generator))
@@ -190,6 +215,7 @@ struct SQLEditorSpeedTests {
                 editor.harness.placeCaret(location)
                 editor.textView.scrollRangeToVisible(NSRange(location: location, length: 0))
             case 5:
+                editor.harness.diagnostics = editor.harness.coordinator.diagnostics
                 editor.harness.render()
             default:
                 editor.textView.setSelectedRange(range)
@@ -283,8 +309,8 @@ private final class FollowedEditor {
     var text: String { textView.string }
     var length: Int { textView.textStorage?.length ?? 0 }
 
-    init(_ text: String, scrolls: Bool = false) {
-        harness = EditorHarness(text, scrolls: scrolls)
+    init(_ text: String, diagnostics: [SQLDiagnostic] = [], scrolls: Bool = false) {
+        harness = EditorHarness(text, diagnostics: diagnostics, scrolls: scrolls)
         harness.coordinator.textChanged()
     }
 

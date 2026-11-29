@@ -273,7 +273,10 @@ struct SQLEditor: NSViewRepresentable {
             let edits = pendingEdits
             pendingEdits.removeAll()
             if !edits.isEmpty, !diagnostics.isEmpty {
-                diagnostics = SQLDiagnosticTracker.apply(edits, to: diagnostics)
+                let remaining = SQLDiagnosticTracker.apply(edits, to: diagnostics)
+                // Underlines move with their text; those of diagnostics that are gone are to be removed, wherever they are.
+                if remaining.count != diagnostics.count { highlighter.invalidate() }
+                diagnostics = remaining
             }
             // Before the text: the model adjusts its diagnostics for exactly these edits.
             parent.onEdit?(edits)
