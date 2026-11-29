@@ -182,6 +182,7 @@ struct CompletionSchemaRequestTests {
         harness.store.stop()
         await server.release()
         for task in [running, joined, behindAList] { await task.value }
+        #expect(await server.cancelledQueries >= 2, "the server does not go on working for nobody")
         await harness.store.load(columns: [key("orders")], databases: ["crm"]).value
         #expect(harness.columns("shop", "orders") == nil)
         #expect(await server.expiredGates == 0)
@@ -548,6 +549,7 @@ struct CompletionPreloadTests {
         await server.release()
         await harness.settle()
         #expect(await server.columnQueries.count == 1)
+        #expect(await server.cancelledQueries == 0, "killing a query costs the server more than finishing it")
     }
 
     @Test(arguments: [false, true])
@@ -563,6 +565,7 @@ struct CompletionPreloadTests {
         harness.store.stop()
         await server.release()
         await harness.settle()
+        #expect(await server.cancelledQueries == 1)
         #expect(await server.columnQueries.count == 1)
         #expect(harness.columns("shop", "t0") == nil)
     }

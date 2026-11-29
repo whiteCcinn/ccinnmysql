@@ -31,6 +31,8 @@ actor CompletionSchemaServer {
     private var holds: (@Sendable (ColumnQuery) -> Bool)?
     private var held: [(id: Int, query: ColumnQuery, gate: CheckedContinuation<Void, Never>)] = []
     private var heldCount = 0
+    /// Queries whose caller gave up while they were held.
+    private(set) var cancelledQueries = 0
     /// Gates nobody opened in time: the test that waits behind one fails instead of hanging.
     private(set) var expiredGates = 0
     private static let gateLifetime = Duration.seconds(20)
@@ -97,6 +99,7 @@ actor CompletionSchemaServer {
                 await self?.expireGate(id)
             }
         }
+        if Task.isCancelled { cancelledQueries += 1 }
     }
 
     private func expireGate(_ id: Int) {
