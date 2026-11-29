@@ -243,6 +243,23 @@ struct CompletionSchemaChangeTests {
         #expect(harness.columns("shop", "refunds") == ["id"], "having been missing does not delay it")
     }
 
+    // Dropped by another client, or with its database (DROP DATABASE, then CREATE DATABASE): only the new list says so.
+    @Test func columnsOfTablesNoLongerListedAreForgotten() async {
+        let harness = harness()
+        await harness.store.load(columns: [key("orders"), key("customers")], databases: []).value
+        harness.list(["orders"], in: "shop")
+        let version = harness.store.version
+        harness.publish("shop")
+        #expect(harness.columns("shop", "customers") == nil)
+        #expect(harness.columns("shop", "orders") == ["id"])
+        #expect(harness.store.version == version + 1)
+        harness.store.setDatabases(["shop", "Shop"])
+        harness.publish("shop")
+        harness.objectLists["Shop"] = []
+        harness.publish("Shop")
+        #expect(harness.columns("shop", "orders") == ["id"], "another database of that name in other letter case may have it")
+    }
+
     @Test func foreignKeysAreReadAgainAfterDDL() async {
         let harness = harness()
         harness.store.focus(on: "shop", text: "")

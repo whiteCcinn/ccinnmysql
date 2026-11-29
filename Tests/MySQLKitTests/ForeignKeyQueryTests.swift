@@ -8,14 +8,16 @@ struct ForeignKeyQueryTests {
     @Test func aWholeDatabaseIsOneQueryOfOneTable() {
         let sql = MySQLClient.foreignKeysQuery(schema: "sh'op", tables: nil)
         #expect(!sql.contains("JOIN") && !sql.contains("REFERENTIAL_CONSTRAINTS"))
-        #expect(sql.contains("k.TABLE_SCHEMA = " + SQLText.literal("sh'op")), "names are literals: \(sql)")
+        let schema: String = SQLText.literal("sh'op")
+        #expect(sql.contains("k.TABLE_SCHEMA = \(schema) "), "names are literals: \(sql)")
         #expect(!sql.contains("TABLE_NAME IN"))
         #expect(sql.contains("ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION"))
     }
 
     @Test func someTablesOnly() {
         let sql = MySQLClient.foreignKeysQuery(schema: "shop", tables: ["orders", "o'brien"])
-        #expect(sql.contains("k.TABLE_NAME IN (" + SQLText.literal("orders") + ", " + SQLText.literal("o'brien") + ")"), "\(sql)")
+        let names: String = ["orders", "o'brien"].map(SQLText.literal).joined(separator: ", ")
+        #expect(sql.contains("k.TABLE_NAME IN (\(names))"), "\(sql)")
     }
 
     @Test func informationSchemaReadsTableFilesBeforeMySQL8() {

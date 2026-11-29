@@ -74,8 +74,8 @@ public enum SchemaRelationships {
 
         init(_ relationship: SchemaRelationship) {
             self.relationship = relationship
-            let from = [relationship.from.description] + relationship.fromColumns
-            let to = [relationship.to.description] + relationship.toColumns
+            let from: [String] = [relationship.from.description] + relationship.fromColumns
+            let to: [String] = [relationship.to.description] + relationship.toColumns
             names = (from + to).joined(separator: "\u{1F}")
         }
 

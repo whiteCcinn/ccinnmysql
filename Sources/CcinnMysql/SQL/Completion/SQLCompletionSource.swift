@@ -38,7 +38,7 @@ struct SQLCompletionSource {
     func accepted(_ item: CompletionItem, in database: String?) {
         guard item.kind == .table || item.kind == .view else { return }
         let mentioned = SQLMentionedNames(sql: item.insertText, currentDatabase: database, maxLength: 1_000)
-        schema.load(columns: mentioned.tables.filter { schema.lists($0) }, databases: [])
+        schema.load(columns: mentioned.tables.filter { schema.isListed($0) }, databases: [])
     }
 
     private func loadMissing(of result: CompletionResult, in database: String?) -> Task<Void, Never>? {

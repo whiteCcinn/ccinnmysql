@@ -37,7 +37,9 @@ actor CompletionSchemaServer {
 
     /// `count` tables `t0`, `t1`, … with one column `id`.
     static func numbered(_ count: Int) -> [String: [ColumnInfo]] {
-        Dictionary(uniqueKeysWithValues: (0..<count).map { ("t\($0)", [column("id")]) })
+        var tables: [String: [ColumnInfo]] = [:]
+        for index in 0..<count { tables["t\(index)"] = [column("id")] }
+        return tables
     }
 
     func set(_ table: String, _ columns: [ColumnInfo]?, in database: String) { tables[database, default: [:]][table] = columns }

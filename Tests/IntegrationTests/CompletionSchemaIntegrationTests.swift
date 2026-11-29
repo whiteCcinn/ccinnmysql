@@ -11,25 +11,33 @@ struct CompletionSchemaIntegrationTests {
     private static let first = "ccinn_completion_a"
     private static let second = "ccinn_completion_b"
 
+    /// The composite key lists its columns in another order than the table: positions, not column order, must pair them.
+    private static var schema: [String] {
+        let customers: String = """
+            CREATE TABLE \(first).customers (region INT NOT NULL, id INT NOT NULL, lead_id INT, parent_id INT, parent_region INT, \
+            PRIMARY KEY (id, region), CONSTRAINT fk_lead FOREIGN KEY (lead_id) REFERENCES \(second).leads (id), \
+            CONSTRAINT fk_parent FOREIGN KEY (parent_id, parent_region) REFERENCES \(first).customers (id, region)) ENGINE=InnoDB
+            """
+        let orders: String = """
+            CREATE TABLE \(first).orders (id INT PRIMARY KEY, customer_region INT, customer_id INT, \
+            CONSTRAINT fk_customer FOREIGN KEY (customer_id, customer_region) REFERENCES \(first).customers (id, region)) ENGINE=InnoDB
+            """
+        let visits: String = """
+            CREATE TABLE \(second).visits (id INT PRIMARY KEY, lead_id INT, \
+            CONSTRAINT fk_visit FOREIGN KEY (lead_id) REFERENCES \(second).leads (id)) ENGINE=InnoDB
+            """
+        let leads: String = "CREATE TABLE \(second).leads (id INT PRIMARY KEY) ENGINE=InnoDB"
+        return ["CREATE DATABASE \(first)", "CREATE DATABASE \(second)", leads, customers, orders, visits]
+    }
+
     /// Two databases with a composite key, a key into the other database and a table related to itself.
     private func withSchema(_ target: Target, _ body: (MySQLClient) async throws -> Void) async throws {
         let client = try await MySQLClient.connect(IntegrationEnvironment.rootConfiguration(target), poolSize: 4)
         func run(_ statements: [String]) async throws { for sql in statements { _ = try await client.execute(sql) } }
-        let drops = ["DROP DATABASE IF EXISTS \(Self.first)", "DROP DATABASE IF EXISTS \(Self.second)"]
+        let drops: [String] = ["DROP DATABASE IF EXISTS \(Self.first)", "DROP DATABASE IF EXISTS \(Self.second)"]
         do {
-            try await run(drops + [
-                "CREATE DATABASE \(Self.first)", "CREATE DATABASE \(Self.second)",
-                "CREATE TABLE \(Self.second).leads (id INT PRIMARY KEY) ENGINE=InnoDB",
-                // The key lists its columns in another order than the table: positions, not column order, must pair them.
-                "CREATE TABLE \(Self.first).customers (region INT NOT NULL, id INT NOT NULL, lead_id INT, parent_id INT, parent_region INT, "
-                    + "PRIMARY KEY (id, region), "
-                    + "CONSTRAINT fk_lead FOREIGN KEY (lead_id) REFERENCES \(Self.second).leads (id), "
-                    + "CONSTRAINT fk_parent FOREIGN KEY (parent_id, parent_region) REFERENCES \(Self.first).customers (id, region)) ENGINE=InnoDB",
-                "CREATE TABLE \(Self.first).orders (id INT PRIMARY KEY, customer_region INT, customer_id INT, "
-                    + "CONSTRAINT fk_customer FOREIGN KEY (customer_id, customer_region) REFERENCES \(Self.first).customers (id, region)) ENGINE=InnoDB",
-                "CREATE TABLE \(Self.second).visits (id INT PRIMARY KEY, lead_id INT, "
-                    + "CONSTRAINT fk_visit FOREIGN KEY (lead_id) REFERENCES \(Self.second).leads (id)) ENGINE=InnoDB",
-            ])
+            try await run(drops)
+            try await run(Self.schema)
             try await body(client)
         } catch {
             try? await run(drops)

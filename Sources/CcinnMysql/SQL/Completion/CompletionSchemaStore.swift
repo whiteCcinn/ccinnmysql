@@ -133,8 +133,19 @@ final class CompletionSchemaStore {
         counter &+= 1
         lists[objects.database] = LoadedList(id: counter, objects: objects, loadedAt: now())
         listFailures[objects.database] = nil
+        cachedSnapshot = nil
+        forgetColumnsNotListed(in: objects)
         schemaChanged()
         if objects.database == focused { startBackground(objects.database) }
+    }
+
+    /// Tables that are gone (dropped elsewhere, or with their database). Not where another database of that name in other
+    /// letter case may have them.
+    private func forgetColumnsNotListed(in objects: CompletionObjectList) {
+        let database = objects.database.lowercased()
+        guard databaseSpellings[database]?.count == 1 else { return }
+        let gone = columns.columns.keys.filter { $0.database == database && objects.index.object(named: $0.table) == nil }
+        if !gone.isEmpty { columns.invalidate(gone) }
     }
 
     func objectsDidFail(_ database: String) {
@@ -184,7 +195,7 @@ final class CompletionSchemaStore {
     func hasList(of database: String) -> Bool { lists[database] != nil }
 
     /// Whether a loaded object list has that table or view.
-    func lists(_ key: TableKey) -> Bool {
+    func isListed(_ key: TableKey) -> Bool {
         (databaseSpellings[key.database] ?? []).contains { (database: String) -> Bool in
             lists[database]?.objects.index.object(named: key.table) != nil
         }
@@ -266,7 +277,9 @@ final class CompletionSchemaStore {
         let checksAge = moment.timeIntervalSince(lastStaleCheck) > Self.staleCheckInterval
         if checksAge {
             lastStaleCheck = moment
-            for database in Set(([currentDatabase].compactMap { $0 } + used).compactMap(listedDatabase)) {
+            var inUse = Set(used.compactMap(listedDatabase))
+            if let current = currentDatabase.flatMap(listedDatabase) { inUse.insert(current) }
+            for database in inUse {
                 guard let list = lists[database], SchemaCachePolicy.isStale(loadedAt: list.loadedAt, now: moment),
                       SchemaCachePolicy.mayRetry(failedAt: listFailures[database], now: moment) else { continue }
                 Task { [weak self] in await self?.loadObjectList(database, true) }
@@ -316,7 +329,8 @@ final class CompletionSchemaStore {
     }
 
     private func refocus() {
-        let database = focusRequest.flatMap(listedDatabase).flatMap { SchemaInfo(name: $0).isSystem ? nil : $0 }
+        var database: String? = focusRequest.flatMap(listedDatabase)
+        if let name = database, SchemaInfo(name: name).isSystem { database = nil }
         if database != focused {
             focused = database
             // Its current query finishes and its answer is kept: killing a query costs the server more.
@@ -332,9 +346,9 @@ final class CompletionSchemaStore {
 
     private func resumeBackground(checksAge: Bool) {
         guard let focused, let list = lists[focused], !background.isRunning else { return }
-        let isDue = preloadedLists[focused] != list.id || relationships.needsDeclared(focused)
-            || (checksAge && !columns.stale(now: now()).isEmpty)
-        if isDue { startBackground(focused) }
+        let hasNewList: Bool = preloadedLists[focused] != list.id
+        let hasOldColumns: Bool = checksAge && !columns.stale(now: now()).isEmpty
+        if hasNewList || hasOldColumns || relationships.needsDeclared(focused) { startBackground(focused) }
     }
 
     private func startBackground(_ database: String) {
