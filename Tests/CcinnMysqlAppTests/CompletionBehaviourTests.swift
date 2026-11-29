@@ -685,11 +685,11 @@ extension CompletionPopupTests {
     @Test func suggestingWhileTypingIsOnUntilTurnedOff() throws {
         let defaults = try #require(UserDefaults(suiteName: "completion-tests"))
         defer { defaults.removePersistentDomain(forName: "completion-tests") }
-        #expect(CompletionPreferences.suggestsWhileTyping(in: defaults))
+        #expect(SQLCompletionController.suggestsWhileTyping(in: defaults))
         defaults.set(false, forKey: "completionWhileTyping")
-        #expect(!CompletionPreferences.suggestsWhileTyping(in: defaults))
+        #expect(!SQLCompletionController.suggestsWhileTyping(in: defaults))
         defaults.set(true, forKey: "completionWhileTyping")
-        #expect(CompletionPreferences.suggestsWhileTyping(in: defaults))
+        #expect(SQLCompletionController.suggestsWhileTyping(in: defaults))
     }
 
     // MARK: Adversarial

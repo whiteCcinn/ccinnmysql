@@ -26,15 +26,6 @@ protocol SQLTextInputObserver: AnyObject {
     func textInputDidEnd(_ input: SQLTextView.Input)
 }
 
-enum CompletionPreferences {
-    static let whileTypingKey = "completionWhileTyping"
-
-    /// Whether lists open on their own; off, only ⌃Space opens one. On until turned off.
-    static func suggestsWhileTyping(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: whileTypingKey) as? Bool ?? true
-    }
-}
-
 /// The completion of one editor: when the list opens, what it shows while a name is typed, and how an item is accepted.
 ///
 /// An edit is reported by the text view's delegate, in the middle of a key event (`didEdit`); it is followed when the
@@ -42,8 +33,8 @@ enum CompletionPreferences {
 /// which would close a list opened before it, has happened.
 @MainActor
 final class SQLCompletionController: SQLTextInputObserver {
-    /// Whether lists open on their own.
-    var suggestsWhileTyping: @MainActor () -> Bool = { CompletionPreferences.suggestsWhileTyping() }
+    /// Whether lists open on their own; off, only ⌃Space opens one.
+    var suggestsWhileTyping: @MainActor () -> Bool = { SQLCompletionController.suggestsWhileTyping(in: .standard) }
     /// What the last edit inserted, as far as it was typed.
     var lastInserted = ""
 
@@ -95,6 +86,11 @@ final class SQLCompletionController: SQLTextInputObserver {
 
     /// The items the popup lists; `nil` while it is hidden.
     var visibleItems: [CompletionItem]? { isListOpen ? list.items : nil }
+
+    /// As set (Settings ▸ General ▸ SQL completion); on until turned off.
+    static func suggestsWhileTyping(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: "completionWhileTyping") as? Bool ?? true
+    }
 
     // MARK: State
 
@@ -325,18 +321,19 @@ final class SQLCompletionController: SQLTextInputObserver {
         }
     }
 
-    /// Between back-quotes everything belongs to the name, spaces too.
+    /// Between quotes everything belongs to the name, spaces too.
     private func isCompletingQuotedName(at cursor: Int, in text: NSString) -> Bool {
         guard let start = activeCompletion?.result.replacementRange.lowerBound ?? pendingCompletion?.nameStart else { return false }
         return Self.isInQuotedName(startingAt: start, cursor, in: text)
     }
 
+    /// A name the engine, or `CompletionResult.nameStart`, found at `start`: a quote there opens it (under ANSI_QUOTES `"` too).
     private nonisolated static func isInQuotedName(startingAt start: Int, _ cursor: Int, in text: NSString) -> Bool {
-        guard start >= 0, start < cursor, cursor <= text.length, text.character(at: start) == backQuote else { return false }
-        return !((start + 1)..<cursor).contains { [backQuote, 0x0A, 0x0D].contains(text.character(at: $0)) }
+        guard start >= 0, start < cursor, cursor <= text.length else { return false }
+        let quote = text.character(at: start)
+        guard quote == 0x60 || quote == 0x22 else { return false }
+        return !((start + 1)..<cursor).contains { [quote, 0x0A, 0x0D].contains(text.character(at: $0)) }
     }
-
-    private nonisolated static let backQuote: unichar = 0x60
 
     private func startsName(at index: Int, in text: NSString) -> Bool {
         index < text.length && CompletionResult.nameStart(in: text, before: index + 1) <= index

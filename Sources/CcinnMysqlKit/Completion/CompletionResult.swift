@@ -23,13 +23,13 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
     public let caretOffset: Int?
     /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again.
     public let continues: Bool
+    /// The editor appends one space after the inserted text unless whitespace already follows.
+    public let trailingSpace: Bool
     /// The parts of `label` (UTF-16) that the typed letters matched, to highlight; set by ranking.
     public var matchedRanges: [Range<Int>] = []
-    /// The editor appends one space after the inserted text unless whitespace already follows.
-    public var trailingSpace: Bool = false
 
     public init(kind: Kind, label: String, insertText: String, detail: String?, documentation: String? = nil, relevance: Int = 0,
-                caretOffset: Int? = nil, continues: Bool = false) {
+                caretOffset: Int? = nil, continues: Bool = false, trailingSpace: Bool = false) {
         self.kind = kind
         self.label = label
         self.insertText = insertText
@@ -38,6 +38,7 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
         self.relevance = relevance
         self.caretOffset = caretOffset
         self.continues = continues
+        self.trailingSpace = trailingSpace
     }
 
     public var id: String { "\(kind.rawValue)\u{1F}\(label)\u{1F}\(detail ?? "")" }

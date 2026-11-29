@@ -201,8 +201,7 @@ func completionItem(_ label: String, _ kind: CompletionItem.Kind = .table, inser
                     documentation: String? = nil, caretOffset: Int? = nil, continues: Bool = false,
                     trailingSpace: Bool = false, matching: [Range<Int>] = []) -> CompletionItem {
     var item = CompletionItem(kind: kind, label: label, insertText: insert ?? label, detail: detail, documentation: documentation,
-                              caretOffset: caretOffset, continues: continues)
-    item.trailingSpace = trailingSpace
+                              caretOffset: caretOffset, continues: continues, trailingSpace: trailingSpace)
     item.matchedRanges = matching
     return item
 }

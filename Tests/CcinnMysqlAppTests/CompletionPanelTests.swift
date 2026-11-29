@@ -1,5 +1,6 @@
 import AppKit
 @testable import CcinnMysqlKit
+import SwiftUI
 import Testing
 @testable import CcinnMysql
 
@@ -335,5 +336,75 @@ extension CompletionPopupTests {
         harness.typeAtCaret("o")
         harness.window.makeFirstResponder(nil)
         #expect(harness.panel == nil)
+    }
+}
+
+// MARK: - In SwiftUI
+
+@MainActor
+@Observable
+private final class HostedEditorModel {
+    var text = "select "
+    var selection = NSRange(location: 7, length: 0)
+    var isShown = true
+}
+
+private struct HostedEditor: View {
+    @Bindable var model: HostedEditorModel
+    let provider: CompletionProvider
+
+    var body: some View {
+        if model.isShown {
+            SQLEditor(text: $model.text, selection: $model.selection, completionProvider: provider)
+        } else {
+            Text("another tab")
+        }
+    }
+}
+
+extension CompletionPopupTests {
+    /// Runs the main loop, SwiftUI's updates included.
+    private func settle(_ window: NSWindow) async throws {
+        for _ in 0..<10 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func panel(of window: NSWindow) -> CompletionPanel? {
+        window.childWindows?.lazy.compactMap { $0 as? CompletionPanel }.first { $0.isVisible }
+    }
+
+    @Test func theListSurvivesSwiftUIsUpdatesAndClosesWithItsTab() async throws {
+        let model = HostedEditorModel()
+        let script = ScriptedProvider(Self.tables)
+        let window = NSWindow(contentRect: NSRect(x: -5_000, y: -5_000, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: HostedEditor(model: model, provider: script.provider))
+        window.orderFront(nil)
+        defer { window.close() }
+        try await settle(window)
+        func find(_ view: NSView) -> SQLTextView? { view as? SQLTextView ?? view.subviews.lazy.compactMap(find).first }
+        let textView = try #require(window.contentView.flatMap(find))
+        window.makeFirstResponder(textView)
+        for key in ["o", "r", "d"] {
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+            textView.insertText(key, replacementRange: textView.selectedRange())
+            #expect(panel(of: window) != nil)
+            try await settle(window)
+            #expect(panel(of: window) != nil, "still open once SwiftUI has caught up with \(key)")
+        }
+        #expect(model.text == "select ord")
+        textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(model.text == "select orders")
+        #expect(model.selection == NSRange(location: 13, length: 0))
+        try await settle(window)
+        #expect(textView.string == "select orders")
+        textView.insertText(" ", replacementRange: textView.selectedRange())
+        textView.insertText("c", replacementRange: textView.selectedRange())
+        #expect(panel(of: window) != nil)
+        model.isShown = false
+        try await settle(window)
+        #expect(panel(of: window) == nil)
     }
 }
