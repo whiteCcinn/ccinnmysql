@@ -362,6 +362,20 @@ struct BackupContentPlanTests {
         #expect(Set(plan.warnings) == expectedWarnings)
     }
 
+    @Test func completionSettingsAreImported() throws {
+        let settings: [String: BackupSettingValue] = [
+            "completionWhileTyping": .bool(false), "completionKeywordCase": .string("lower"), "completionQualification": .string("sometimes"),
+            "completionTableAliases": .int(1),
+        ]
+        let plan = F.plan(F.bundle(payload([], settings: settings)), local: F.localState(settings: ["completionKeywordCase": .string("upper")]))
+        #expect(plan.settings.map(\.key) == ["completionWhileTyping", "completionKeywordCase"])
+        #expect(plan.settings.last?.current == .string("upper") && plan.settings.last?.imported == .string("lower"))
+        var expectedWarnings = Set<BackupWarning>()
+        expectedWarnings.insert(.invalidSetting("completionQualification"))
+        expectedWarnings.insert(.invalidSetting("completionTableAliases"))
+        #expect(Set(plan.warnings) == expectedWarnings)
+    }
+
     @Test func historyIsRemappedMergedRedactedAndCapped() throws {
         let local = F.profile(name: "prod", host: "db.prod")
         let imported = F.profile(name: "prod", host: "db.prod")

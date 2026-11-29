@@ -169,6 +169,9 @@ public struct ServerInfo: Sendable, Equatable {
     public var hasDataLocks: Bool { mysql(8, 0, 1) }
     /// `information_schema.innodb_trx` exists everywhere relevant; `innodb_locks` only before MySQL 8.0 and on MariaDB.
     public var hasInnoDBLocksTables: Bool { isMariaDB || !(version?.atLeast(8, 0) ?? false) }
+    /// `information_schema` queries open table files instead of reading a data dictionary (before MySQL 8.0, MariaDB):
+    /// background metadata loads go easy on these servers.
+    public var informationSchemaOpensTables: Bool { !mysql(8, 0) }
     public var supportsExplainJSON: Bool { mysql(5, 6, 5) || mariadb(10, 1) }
     public var supportsExplainAnalyze: Bool { mysql(8, 0, 18) }
     public var supportsExplainTree: Bool { mysql(8, 0, 16) }

@@ -20,13 +20,20 @@ public enum BackupSettings {
     }
 
     /// In the order the preview lists them.
-    public static let keys = ["appearance", "autoLimit", "sqlFormatKeywordCase", "sqlFormatIndent", "updates.automaticallyCheck"]
+    public static let keys = ["appearance", "autoLimit", "sqlFormatKeywordCase", "sqlFormatIndent",
+                              CompletionPreferences.Key.whileTyping, CompletionPreferences.Key.keywordCase,
+                              CompletionPreferences.Key.qualification, CompletionPreferences.Key.tableAliases,
+                              "updates.automaticallyCheck"]
 
     static let rules: [String: Rule] = [
         "appearance": .oneOf(["System", "Light", "Dark"]),
         "autoLimit": .integer(0...1_000_000),
         "sqlFormatKeywordCase": .oneOf(Set(SQLFormatOptions.KeywordCase.allCases.map(\.rawValue))),
         "sqlFormatIndent": .integer(1...8),
+        CompletionPreferences.Key.whileTyping: .boolean,
+        CompletionPreferences.Key.keywordCase: .oneOf(Set(CompletionOptions.KeywordCase.allCases.map(\.rawValue))),
+        CompletionPreferences.Key.qualification: .oneOf(Set(CompletionOptions.Qualification.allCases.map(\.rawValue))),
+        CompletionPreferences.Key.tableAliases: .boolean,
         "updates.automaticallyCheck": .boolean,
     ]
 
