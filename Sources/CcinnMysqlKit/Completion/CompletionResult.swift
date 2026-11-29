@@ -143,16 +143,19 @@ public struct CompletionResult: Sendable {
         let length = text.length
         guard start <= cursor, cursor <= length else { return nil }
         var nameStart = start
+        // The engine takes `"` for a quote only under ANSI_QUOTES.
+        var quote: unichar?
         if isQuoted {
-            guard cursor > start, text.character(at: start) == Self.backQuote else { return nil }
+            guard cursor > start, text.character(at: start) == Self.backQuote || text.character(at: start) == Self.doubleQuote else { return nil }
+            quote = text.character(at: start)
             nameStart = start + 1
         }
         for index in nameStart..<cursor {
             let unit = text.character(at: index)
-            let belongs = isQuoted ? !Self.endsQuotedName(unit) : SQLLexer.isIdentifierPart(unit)
+            let belongs = quote.map { !Self.endsQuotedName(unit, $0) } ?? SQLLexer.isIdentifierPart(unit)
             guard belongs else { return nil }
         }
-        let end = isQuoted ? Self.endOfQuotedName(in: text, from: cursor) : Self.endOfPlainName(in: text, from: cursor)
+        let end = quote.map { Self.endOfQuotedName(in: text, from: cursor, $0) } ?? Self.endOfPlainName(in: text, from: cursor)
         let prefix = text.substring(with: NSRange(location: nameStart, length: cursor - nameStart))
         let items = !isQuoted && !allowsNumericName && Self.isNumber(prefix)
             ? [] : CompletionRanking.rank(pool, prefix: prefix, limit: limit, quoted: isQuoted)
@@ -178,14 +181,15 @@ public struct CompletionResult: Sendable {
     }
 
     private static let backQuote: unichar = 0x60
+    private static let doubleQuote: unichar = 0x22
 
-    private static func endsQuotedName(_ unit: unichar) -> Bool { unit == backQuote || unit == 0x0A || unit == 0x0D }
+    private static func endsQuotedName(_ unit: unichar, _ quote: unichar) -> Bool { unit == quote || unit == 0x0A || unit == 0x0D }
 
-    /// After the closing back-quote on the same line; at the end of the name's letters when there is none.
-    private static func endOfQuotedName(in text: NSString, from cursor: Int) -> Int {
+    /// After the closing quote on the same line; at the end of the name's letters when there is none.
+    private static func endOfQuotedName(in text: NSString, from cursor: Int, _ quote: unichar) -> Int {
         var index = cursor
-        while index < text.length, !endsQuotedName(text.character(at: index)) { index += 1 }
-        if index < text.length, text.character(at: index) == backQuote { return index + 1 }
+        while index < text.length, !endsQuotedName(text.character(at: index), quote) { index += 1 }
+        if index < text.length, text.character(at: index) == quote { return index + 1 }
         return endOfPlainName(in: text, from: cursor)
     }
 

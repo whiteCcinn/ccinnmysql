@@ -61,7 +61,7 @@ extension CandidateCollector {
         for (index, source) in names.sources.enumerated() {
             for column in source.columns.list where column.info?.isGenerated != true {
                 if listed.contains(column.key), !names.isAmbiguous(column.key, ofSource: index) { continue }
-                add(CompletionItem(column: column.name, info: column.info, source: source.qualifier,
+                add(CompletionItem(column: column.name, info: column.info, source: names.display(ofSource: index),
                                    insertText: names.written(column, ofSource: index), relevance: CompletionRelevance.column))
             }
         }

@@ -137,7 +137,19 @@ struct CandidateCollector {
         }
     }
 
-    private mutating func addValues() {}
+    /// What a fixed list allows, as the servers spell it.
+    private mutating func addValues() {
+        let values: [String]
+        switch context.position.slot {
+        case .characterSet: values = CompletionKeywords.characterSets
+        case .collation: values = CompletionKeywords.collations
+        case .engine: values = CompletionKeywords.engines
+        default: values = []
+        }
+        for value in values {
+            add(CompletionItem(kind: .value, label: value, insertText: value, detail: nil, relevance: CompletionRelevance.column))
+        }
+    }
 
     private mutating func addWindows() {
         for name in context.block?.windows ?? [] {

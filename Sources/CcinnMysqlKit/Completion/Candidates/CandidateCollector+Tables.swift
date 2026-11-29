@@ -223,11 +223,13 @@ extension CandidateCollector {
 
     /// `qualifying`: a table or routine follows, so the database goes in with its dot and the list of its objects shows.
     mutating func addDatabases(qualifying: Bool) {
-        for database in schema.databases {
+        let items = schema.databases.map { (database: String) -> CompletionItem in
             let name = context.written(database)
-            add(CompletionItem(kind: .database, label: database, insertText: qualifying ? name + "." : name, detail: "database",
-                               relevance: CompletionRelevance.database, continues: qualifying))
+            return CompletionItem(kind: .database, label: database, insertText: qualifying ? name + "." : name, detail: "database",
+                                  continues: qualifying)
         }
+        // Written above as this position needs them.
+        add(CompletionSegment(named: items), relevance: CompletionRelevance.database, finish: { item, _ in item })
     }
 
     mutating func addProcedures() {

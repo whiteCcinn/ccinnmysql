@@ -484,9 +484,8 @@ struct CompletionTests {
 
     @Test func columnsOfAnAlias() {
         let result = complete("SELECT o.| FROM orders o")
-        let expected: [String] = ["order_id", "city", "total"].sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let labels: [String] = result.items.map(\.label)
-        #expect(labels == expected)
+        #expect(labels == ["order_id", "city", "total"], "in table order while nothing is typed")
         #expect(result.items.allSatisfy { $0.kind == .column })
     }
 
@@ -586,7 +585,8 @@ struct CompletionTests {
     @Test func functionsAndFuzzyMatching() {
         let items = complete("SELECT date_f| FROM orders").items
         #expect(items.first?.label == "DATE_FORMAT")
-        #expect(items.first?.insertText == "DATE_FORMAT(")
+        #expect(items.first?.insertText == "DATE_FORMAT()", "with its parentheses")
+        #expect(items.first?.caretOffset == 12, "the caret between them")
         #expect(complete("SELECT gc| FROM orders").items.contains { $0.label == "GROUP_CONCAT" })
     }
 

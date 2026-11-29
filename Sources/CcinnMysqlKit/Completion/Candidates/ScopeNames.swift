@@ -8,6 +8,8 @@ struct ScopeNames {
     /// How many sources of each level have a column, by lower-cased name.
     private let counts: [Int: [String: Int]]
     private let qualifiers: [String?]
+    /// The same unquoted, to be read.
+    private let displays: [String?]
 
     init(_ sources: [ScopeSource], in context: CompletionContext) {
         self.sources = sources
@@ -21,23 +23,37 @@ struct ScopeNames {
             }
         }
         self.counts = counts
-        qualifiers = Self.qualifiers(of: sources, in: context)
+        let paths = Self.qualifiers(of: sources)
+        qualifiers = paths.map { (path: [String]?) -> String? in path.map(context.qualified) }
+        displays = paths.map { (path: [String]?) -> String? in path?.joined(separator: ".") }
     }
 
     /// The alias or table name; with its database where another source of the block has that name.
-    private static func qualifiers(of sources: [ScopeSource], in context: CompletionContext) -> [String?] {
+    private static func qualifiers(of sources: [ScopeSource]) -> [[String]?] {
         var uses: [String: Int] = [:]
         func key(_ source: ScopeSource) -> String? { source.qualifier.map { "\(source.level)\u{1F}\($0.lowercased())" } }
         for source in sources {
             if let key = key(source) { uses[key, default: 0] += 1 }
         }
-        return sources.map { (source: ScopeSource) -> String? in
+        return sources.map { (source: ScopeSource) -> [String]? in
             guard let qualifier = source.qualifier, let key = key(source) else { return nil }
             if uses[key, default: 0] > 1, source.outline.alias == nil, case let .table(path) = source.outline.kind, path.count >= 2 {
-                return context.qualified(path.suffix(2).map { $0 })
+                return Array(path.suffix(2))
             }
-            return context.written(qualifier)
+            return [qualifier]
         }
+    }
+
+    /// What to call source `index` in a list.
+    func display(ofSource index: Int) -> String? { displays.indices.contains(index) ? displays[index] : nil }
+
+    /// Nothing names column `key` of source `index`: a nearer source has its name, and a nearer one its qualifier.
+    func isHidden(_ key: String, ofSource index: Int) -> Bool {
+        guard sources.indices.contains(index), sources[index].level > 0 else { return false }
+        let source = sources[index]
+        guard counts.contains(where: { $0.key < source.level && $0.value[key] != nil }) else { return false }
+        guard let qualifier = source.qualifier else { return true }
+        return sources.contains { $0.level < source.level && $0.isNamed(qualifier) }
     }
 
     func qualifier(ofSource index: Int) -> String? { qualifiers.indices.contains(index) ? qualifiers[index] : nil }

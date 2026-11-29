@@ -48,11 +48,11 @@ extension CandidateCollector {
             for column in source.columns.list where total < Self.maxColumns && !names.merged.hides(column.key, ofSource: index) {
                 let place = Place(source: index, key: column.key)
                 let isListed = listed.contains(place)
-                if grouped.contains(place) || (isListed && dropsListed) { continue }
+                if grouped.contains(place) || (isListed && dropsListed) || names.isHidden(column.key, ofSource: index) { continue }
                 var relevance = comparison?.relevance(of: column, ofSource: index) ?? baseRelevance(of: source, isJoined: index == joined)
                 if operand.clause == .values { relevance = CompletionRelevance.unlikely }
                 if isListed || isSelf(column, index, comparison, operand) { relevance -= 50 }
-                add(CompletionItem(column: column.name, info: column.info, source: source.qualifier,
+                add(CompletionItem(column: column.name, info: column.info, source: names.display(ofSource: index),
                                    insertText: names.written(column, ofSource: index), relevance: relevance))
                 total += 1
             }
@@ -153,7 +153,7 @@ extension CandidateCollector {
                 texts.append(context.qualified(path))
                 guard let name = path.last, !isListed(path, in: operand) else { continue }
                 let resolved = names.resolve(path)
-                let source = resolved.flatMap { names.sources[$0.source].qualifier }
+                let source = resolved.flatMap { names.display(ofSource: $0.source) }
                 items.append(CompletionItem(column: resolved?.column.name ?? name, info: resolved?.column.info, source: source,
                                             insertText: context.qualified(path), relevance: relevance))
             case .expression(hasAggregate: true):
