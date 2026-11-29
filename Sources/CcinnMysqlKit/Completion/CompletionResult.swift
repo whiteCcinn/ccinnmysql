@@ -1,17 +1,35 @@
 import Foundation
 import MySQLKit
 
+/// One suggestion. Accepting it, the editor
+/// 1. replaces the result's `replacementRange` with `insertText`, which is final: names are quoted and qualified,
+///    keywords and functions have their letter case, nothing is added or removed by `kind`;
+/// 2. puts the caret at `caretOffset` in it (its end when `nil`);
+/// 3. with `trailingSpace`, makes sure a space follows: types one unless whitespace follows already (then the caret goes
+///    after that whitespace's first character);
+/// 4. with `continues`, asks the engine again at the caret as if its last character, the space or the dot, had just been
+///    typed: after `FROM ` and `shop.` the list for the next name shows at once, after `WHERE ` as its `autoOpen` says.
 public struct CompletionItem: Sendable, Hashable, Identifiable {
     /// In the order equal matches are listed.
     public enum Kind: Int, Sendable, Hashable {
         /// Several names at once: a join with its condition, every column of an INSERT.
         case snippet
         case column, alias, table, view, routine, database, function, value, dataType, keyword
+
+        /// Names may stand in back-quotes; the others never do.
+        var isName: Bool {
+            switch self {
+            case .column, .alias, .table, .view, .routine, .database: true
+            case .snippet, .function, .value, .dataType, .keyword: false
+            }
+        }
     }
 
     public let kind: Kind
-    /// What is listed and matched against the typed letters.
+    /// What is listed and matched against the typed letters. Keywords and functions show the letter case they go in with.
     public let label: String
+    /// The text to insert, final. A function's has its parentheses (`COUNT()`), unless `(` follows the replaced name; a
+    /// database where a table must follow has its dot (`shop.`).
     public let insertText: String
     /// Secondary text: column type and table, function signature, object kind.
     public let detail: String?
@@ -19,15 +37,19 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
     public let documentation: String?
     /// How well the item fits its position, whatever was typed: higher first among equal matches.
     public let relevance: Int
-    /// Where the caret goes in `insertText` (UTF-16), its end when `nil`: between a function's parentheses.
+    /// Where the caret goes in `insertText` (UTF-16, 0 … its length), its end when `nil`: between a function's parentheses.
     public let caretOffset: Int?
-    /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again.
+    /// Accepting the item leads straight to the next name (`FROM `, `shop.`): the editor asks again, after the trailing
+    /// space if there is one.
     public let continues: Bool
+    /// The word that comes next needs a space (`FROM`, `AND`): the editor adds it unless one follows. Never with
+    /// `caretOffset`.
+    public let trailingSpace: Bool
     /// The parts of `label` (UTF-16) that the typed letters matched, to highlight; set by ranking.
     public var matchedRanges: [Range<Int>] = []
 
     public init(kind: Kind, label: String, insertText: String, detail: String?, documentation: String? = nil, relevance: Int = 0,
-                caretOffset: Int? = nil, continues: Bool = false) {
+                caretOffset: Int? = nil, continues: Bool = false, trailingSpace: Bool = false) {
         self.kind = kind
         self.label = label
         self.insertText = insertText
@@ -36,6 +58,7 @@ public struct CompletionItem: Sendable, Hashable, Identifiable {
         self.relevance = relevance
         self.caretOffset = caretOffset
         self.continues = continues
+        self.trailingSpace = trailingSpace
     }
 
     public var id: String { "\(kind.rawValue)\u{1F}\(label)\u{1F}\(detail ?? "")" }
@@ -78,7 +101,8 @@ public struct CompletionResult: Sendable {
                 missingDatabases: [String] = [], autoOpen: CompletionAutoOpen = .whenTyping, isQuoted: Bool = false) {
         self.init(replacementRange: replacementRange, prefix: prefix, items: items, missingColumns: missingColumns,
                   missingDatabases: missingDatabases, autoOpen: autoOpen, isQuoted: isQuoted,
-                  allowsNumericName: autoOpen == .immediately, pool: CompletionPool(items))
+                  allowsNumericName: autoOpen == .immediately,
+                  pool: CompletionPool(isQuoted ? items.map(CompletionRanking.backQuoted) : items))
     }
 
     init(replacementRange: Range<Int>, prefix: String, items: [CompletionItem], missingColumns: [TableKey],
@@ -119,16 +143,19 @@ public struct CompletionResult: Sendable {
         let length = text.length
         guard start <= cursor, cursor <= length else { return nil }
         var nameStart = start
+        // The engine takes `"` for a quote only under ANSI_QUOTES.
+        var quote: unichar?
         if isQuoted {
-            guard cursor > start, text.character(at: start) == Self.backQuote else { return nil }
+            guard cursor > start, text.character(at: start) == Self.backQuote || text.character(at: start) == Self.doubleQuote else { return nil }
+            quote = text.character(at: start)
             nameStart = start + 1
         }
         for index in nameStart..<cursor {
             let unit = text.character(at: index)
-            let belongs = isQuoted ? !Self.endsQuotedName(unit) : SQLLexer.isIdentifierPart(unit)
+            let belongs = quote.map { !Self.endsQuotedName(unit, $0) } ?? SQLLexer.isIdentifierPart(unit)
             guard belongs else { return nil }
         }
-        let end = isQuoted ? Self.endOfQuotedName(in: text, from: cursor) : Self.endOfPlainName(in: text, from: cursor)
+        let end = quote.map { Self.endOfQuotedName(in: text, from: cursor, $0) } ?? Self.endOfPlainName(in: text, from: cursor)
         let prefix = text.substring(with: NSRange(location: nameStart, length: cursor - nameStart))
         let items = !isQuoted && !allowsNumericName && Self.isNumber(prefix)
             ? [] : CompletionRanking.rank(pool, prefix: prefix, limit: limit, quoted: isQuoted)
@@ -154,14 +181,15 @@ public struct CompletionResult: Sendable {
     }
 
     private static let backQuote: unichar = 0x60
+    private static let doubleQuote: unichar = 0x22
 
-    private static func endsQuotedName(_ unit: unichar) -> Bool { unit == backQuote || unit == 0x0A || unit == 0x0D }
+    private static func endsQuotedName(_ unit: unichar, _ quote: unichar) -> Bool { unit == quote || unit == 0x0A || unit == 0x0D }
 
-    /// After the closing back-quote on the same line; at the end of the name's letters when there is none.
-    private static func endOfQuotedName(in text: NSString, from cursor: Int) -> Int {
+    /// After the closing quote on the same line; at the end of the name's letters when there is none.
+    private static func endOfQuotedName(in text: NSString, from cursor: Int, _ quote: unichar) -> Int {
         var index = cursor
-        while index < text.length, !endsQuotedName(text.character(at: index)) { index += 1 }
-        if index < text.length, text.character(at: index) == backQuote { return index + 1 }
+        while index < text.length, !endsQuotedName(text.character(at: index), quote) { index += 1 }
+        if index < text.length, text.character(at: index) == quote { return index + 1 }
         return endOfPlainName(in: text, from: cursor)
     }
 

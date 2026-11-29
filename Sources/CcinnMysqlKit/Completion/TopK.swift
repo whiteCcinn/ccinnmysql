@@ -4,11 +4,28 @@ enum TopK {
     /// keeps the `count` best seen so far, so a long tail costs one comparison per element.
     static func select<Element>(_ elements: some Sequence<Element>, count: Int,
                                 by areInIncreasingOrder: (Element, Element) -> Bool) -> [Element] {
-        guard count > 0 else { return [] }
-        // A max-heap in the given order: the root is the last of the kept elements, the first to give way.
-        var heap: [Element] = []
-        heap.reserveCapacity(Swift.min(count, 1_024))
-        for element in elements {
+        withoutActuallyEscaping(areInIncreasingOrder) { areInIncreasingOrder in
+            var selection = Selection(count: count, by: areInIncreasingOrder)
+            for element in elements { selection.insert(element) }
+            return selection.sorted()
+        }
+    }
+
+    /// The same for elements that come from several places.
+    struct Selection<Element> {
+        private let count: Int
+        private let areInIncreasingOrder: (Element, Element) -> Bool
+        /// A max-heap in the given order: the root is the last of the kept elements, the first to give way.
+        private var heap: [Element] = []
+
+        init(count: Int, by areInIncreasingOrder: @escaping (Element, Element) -> Bool) {
+            self.count = count
+            self.areInIncreasingOrder = areInIncreasingOrder
+            heap.reserveCapacity(Swift.max(0, Swift.min(count, 1_024)))
+        }
+
+        mutating func insert(_ element: Element) {
+            guard count > 0 else { return }
             if heap.count < count {
                 heap.append(element)
                 siftUp(&heap, from: heap.count - 1, by: areInIncreasingOrder)
@@ -17,8 +34,8 @@ enum TopK {
                 siftDown(&heap, from: 0, by: areInIncreasingOrder)
             }
         }
-        heap.sort(by: areInIncreasingOrder)
-        return heap
+
+        func sorted() -> [Element] { heap.sorted(by: areInIncreasingOrder) }
     }
 
     /// Restores "no parent comes before its child" upwards from `index`.

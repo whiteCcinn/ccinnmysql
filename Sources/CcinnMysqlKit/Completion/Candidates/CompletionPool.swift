@@ -1,0 +1,75 @@
+import Foundation
+
+/// A segment as one position offers it.
+struct CompletionPart: Sendable {
+    /// Writes a listed item as its position needs it, given the typed prefix.
+    typealias Finish = @Sendable (CompletionItem, String) -> CompletionItem
+
+    let segment: CompletionSegment
+    /// Added to every item's own relevance.
+    var relevance = 0
+    /// Added to the relevance of single items, by their index.
+    var boosts: [Int: Int] = [:]
+    /// Offered only once so many characters are typed.
+    var minimumPrefix = 0
+    /// The best class its matches reach: names offered with a qualifier match behind the names that need none.
+    var bestMatch = CompletionMatch.whole
+    /// What stands before every label (`ads.`), which the typed letters are not matched with.
+    var labelPrefix = ""
+    /// Its qualifier, its letter case; `nil` where prepared items go in as they are.
+    var finish: Finish?
+
+    init(_ segment: CompletionSegment, relevance: Int = 0) {
+        self.segment = segment
+        self.relevance = relevance
+    }
+}
+
+/// How often names were used, in buckets, looked up by the hash of a label.
+struct CompletionUsageIndex: Sendable {
+    static let none = CompletionUsageIndex(.none)
+
+    private let buckets: [UInt64: Int]
+
+    init(_ usage: CompletionUsage) {
+        var buckets: [UInt64: Int] = [:]
+        buckets.reserveCapacity(usage.counts.count)
+        var bytes: [UInt8] = []
+        for (name, count) in usage.counts where count > 0 {
+            bytes.removeAll(keepingCapacity: true)
+            CompletionLetters.append(name, to: &bytes)
+            buckets[CompletionLetters.hash(of: bytes[...])] = Self.bucket(count)
+        }
+        self.buckets = buckets
+    }
+
+    var isEmpty: Bool { buckets.isEmpty }
+
+    func bucket(ofHash hash: UInt64) -> Int { buckets[hash] ?? 0 }
+
+    /// 1 for one use, 2 for two or three, 3 for four to seven, …: a few uses more or less change nothing.
+    private static func bucket(_ count: Int) -> Int { Int.bitWidth - max(count, 0).leadingZeroBitCount }
+}
+
+/// Every candidate for one cursor position: prepared segments shared with other requests and a small one of its own.
+/// Immutable; shared between a result and the results narrowed from it.
+final class CompletionPool: Sendable {
+    let parts: [CompletionPart]
+    let usage: CompletionUsageIndex
+    /// What a keyword's whole name is worth: as much as any keyword here, so it stays the first of them.
+    let wholeKeywordRelevance: Int
+
+    static let empty = CompletionPool(parts: [], usage: .none)
+
+    /// Keeps the first of items with the same kind, label and detail.
+    convenience init(_ candidates: [CompletionItem], usage: CompletionUsage = .none) {
+        let segment = CompletionSegment(candidates.map { CompletionCandidate($0) }, keepsOrder: false)
+        self.init(parts: [CompletionPart(segment)], usage: usage)
+    }
+
+    init(parts: [CompletionPart], usage: CompletionUsage) {
+        self.parts = parts.filter { !$0.segment.items.isEmpty }
+        self.usage = usage.counts.isEmpty ? .none : CompletionUsageIndex(usage)
+        wholeKeywordRelevance = self.parts.compactMap { part in part.segment.keywordRelevance.map { $0 + part.relevance } }.max() ?? 0
+    }
+}

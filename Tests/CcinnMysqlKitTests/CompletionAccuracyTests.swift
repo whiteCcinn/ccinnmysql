@@ -134,9 +134,9 @@ struct CompletionAccuracyTests {
         #expect(Self.isTablePosition("SELECT * FROM (SELECT * FROM us|"))
         #expect(Self.isTablePosition("SELECT EXTRACT(YEAR FROM created_at) FROM us|"))
         // Scope: the column inside EXTRACT is not a table.
-        let scope = CompletionEngine.scopeTables(tokens: SQLLexer("SELECT EXTRACT(YEAR FROM created_at) FROM orders").tokens(),
-                                                 lexer: SQLLexer("SELECT EXTRACT(YEAR FROM created_at) FROM orders"), schema: Self.schema)
-        #expect(scope.map(\.table) == ["orders"])
+        let text = "SELECT EXTRACT(YEAR FROM created_at) FROM orders"
+        let outline = SQLOutline.parse(tokens: SQLLexer(text).tokens(), lexer: SQLLexer(text))
+        #expect(outline.blocks.flatMap(\.sources).map(\.qualifier) == ["orders"])
     }
 
     @Test func cteNamesAreTables() {
