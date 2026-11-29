@@ -20,17 +20,20 @@ public struct SchemaSnapshot: Sendable {
     public struct ObjectEntry: Sendable, Hashable {
         public let name: String
         public let kind: ObjectKind
+        /// The object's comment, shown with the selected suggestion.
+        public let comment: String?
 
-        public init(name: String, kind: ObjectKind) {
+        public init(name: String, kind: ObjectKind, comment: String? = nil) {
             self.name = name
             self.kind = kind
+            self.comment = comment
         }
     }
 
     public var currentDatabase: String?
     public var databases: [String]
-    /// Objects per database (keys lower-cased).
-    public var objectsByDatabase: [String: [ObjectEntry]]
+    /// Per database (keys lower-cased); a database without one has not loaded.
+    public var indexes: [String: SchemaIndex]
     public var columnsByTable: [TableKey: [ColumnInfo]]
     /// How tables join, under both tables.
     public var relationshipsByTable: [TableKey: [SchemaRelationship]]
@@ -39,13 +42,24 @@ public struct SchemaSnapshot: Sendable {
                 columnsByTable: [TableKey: [ColumnInfo]] = [:], relationshipsByTable: [TableKey: [SchemaRelationship]] = [:]) {
         self.currentDatabase = currentDatabase
         self.databases = databases
-        self.objectsByDatabase = Dictionary(objectsByDatabase.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { $1 })
+        indexes = Dictionary(objectsByDatabase.map { ($0.key.lowercased(), SchemaIndex(database: $0.key, objects: $0.value)) },
+                             uniquingKeysWith: { $1 })
+        self.columnsByTable = columnsByTable
+        self.relationshipsByTable = relationshipsByTable
+    }
+
+    /// From indexes built when each database loaded (keys lower-cased).
+    public init(currentDatabase: String?, databases: [String], indexes: [String: SchemaIndex],
+                columnsByTable: [TableKey: [ColumnInfo]], relationshipsByTable: [TableKey: [SchemaRelationship]]) {
+        self.currentDatabase = currentDatabase
+        self.databases = databases
+        self.indexes = indexes
         self.columnsByTable = columnsByTable
         self.relationshipsByTable = relationshipsByTable
     }
 
     public func objects(in database: String) -> [ObjectEntry]? {
-        objectsByDatabase[database.lowercased()]
+        indexes[database.lowercased()]?.objects
     }
 
     public func columns(database: String, table: String) -> [ColumnInfo]? {
@@ -57,6 +71,6 @@ public struct SchemaSnapshot: Sendable {
     }
 
     public func object(named name: String, in database: String) -> ObjectEntry? {
-        objects(in: database)?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        indexes[database.lowercased()]?.object(named: name)
     }
 }

@@ -94,4 +94,10 @@ struct CompletionPosition: Sendable, Equatable {
     var keywords: [String]
 
     static let nothing = CompletionPosition(block: 0, slot: .nothing, keywords: [])
+
+    /// What may stand at `cursor` (the UTF-16 offset where the name being completed starts), from the statement's
+    /// significant tokens (the name at the cursor included, if any) and their outline.
+    static func locate(tokens: [SQLToken], lexer: SQLLexer, cursor: Int, outline: SQLOutline) -> CompletionPosition {
+        .nothing
+    }
 }

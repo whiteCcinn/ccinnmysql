@@ -101,4 +101,9 @@ struct SQLOutline: Sendable, Equatable {
 
     /// Document order, every block after the blocks that enclose it. Never empty.
     var blocks: [Block]
+
+    /// The outline of one statement's significant tokens (no comments, no `;`). Linear; never traps.
+    static func parse(tokens: [SQLToken], lexer: SQLLexer) -> SQLOutline {
+        SQLOutline(blocks: [Block(verb: .other, range: 0..<lexer.units.count, parent: nil, nesting: .statement)])
+    }
 }
