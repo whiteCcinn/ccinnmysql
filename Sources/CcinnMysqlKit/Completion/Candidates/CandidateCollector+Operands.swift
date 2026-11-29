@@ -214,7 +214,7 @@ extension CandidateCollector {
     /// One line, so long.
     private static func shortened(_ text: String, to length: Int = 60) -> String {
         let line = text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isNewline).joined(separator: " ") : text
-        return line.count <= length ? line : line.prefix(length - 1) + "…"
+        return line.count <= length ? line : String(line.prefix(length - 1)) + "…"
     }
 
     // MARK: Qualifiers

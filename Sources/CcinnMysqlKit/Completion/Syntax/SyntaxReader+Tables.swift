@@ -174,7 +174,9 @@ extension SyntaxReader {
             if atEnd {
                 let rest = CompletionKeywords.tableOptions.texts.filter { Self.isMissing($0, in: written) }
                 // After a comma only an option follows.
-                offer(.keywords, isListed ? rest : rest.prefix(6) + CompletionKeywords.tableTail + rest.dropFirst(6))
+                let likely: [String] = Array(rest.prefix(6))
+                let others: [String] = Array(rest.dropFirst(6))
+                offer(.keywords, isListed ? rest : likely + CompletionKeywords.tableTail + others)
             }
             guard !atEnd, word != ";" else { return }
             if word == "PARTITION" {
