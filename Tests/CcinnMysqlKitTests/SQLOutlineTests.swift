@@ -33,6 +33,21 @@ struct SQLOutlineTests {
         """)
     }
 
+    /// A string names a column by its value.
+    @Test func stringAliases() {
+        Self.check("""
+        SELECT a AS 'it''s', b 'x "y"', c AS "p""q" FROM t
+          select t -> a:it's, b:x "y", c:p"q
+        SELECT a AS 'it\\'s', b AS 'c\\\\d', c AS 'e\\%f\\_g', d AS 'h\\xi' FROM t
+          select t -> a:it's, b:c\\d, c:e\\%f\\_g, d:hxi
+        """)
+        let lexer = SQLLexer("SELECT a AS 'c\\d', b AS 'it''s'", backslashEscapes: false)
+        let outputs = SQLOutline.parse(tokens: lexer.tokens(), lexer: lexer).blocks[0].outputs
+        #expect(outputs.map(\.alias) == ["c\\d", "it's"])
+        let lines = SQLLexer("SELECT a AS 'b\\nc\\td'")
+        #expect(SQLOutline.parse(tokens: lines.tokens(), lexer: lines).blocks[0].outputs.first?.alias == "b\nc\td")
+    }
+
     @Test func tablesAndAliases() {
         Self.check("""
         SELECT * FROM orders
@@ -223,9 +238,22 @@ struct SQLOutlineTests {
         INSERT IGNORE INTO shop.t PARTITION (p0) (a) SELECT a FROM u WHERE a > 1 ON DUPLICATE KEY UPDATE a = 1
           insert shop.t cols(a)
           select derived(0) u -> a
+          other derived(0) shop.t, u
         INSERT INTO t SELECT * FROM a JOIN b ON DUPLICATE KEY UPDATE x = 1
           insert t
           select derived(0) a, +b -> *
+          other derived(0) t, a, +b
+        INSERT INTO t SELECT a FROM u x ON DUPLICATE KEY UPDATE
+          insert t
+          select derived(0) u x -> a
+          other derived(0) t, u x
+        INSERT INTO t SELECT a FROM u GROUP BY a ON DUPLICATE KEY UPDATE b = 1
+          insert t
+          select derived(0) u -> a
+        INSERT INTO t SELECT a FROM u UNION SELECT b FROM v ON DUPLICATE KEY UPDATE b = 1
+          insert t
+          select derived(0) u -> a
+          select branch(1)<0 v -> b
         INSERT t SET a = 1, b = 2
           insert t
         REPLACE INTO t (a) VALUES (1)

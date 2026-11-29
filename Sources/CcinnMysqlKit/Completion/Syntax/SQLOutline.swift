@@ -104,12 +104,15 @@ struct SQLOutline: Sendable, Equatable {
 
     /// Document order, every block after the blocks that enclose it. Never empty.
     var blocks: [Block]
+    /// The name being typed: the token there is one, whatever it spells.
+    var typedName: Range<Int>?
 
-    /// The outline of one statement's significant tokens (no comments, no `;`). Linear; never traps.
-    static func parse(tokens: [SQLToken], lexer: SQLLexer) -> SQLOutline {
-        var reader = SyntaxReader(SyntaxTokens(tokens, lexer: lexer))
+    /// The outline of one statement's significant tokens (no comments, no `;`). Linear; never traps. `typedName` is where the
+    /// name at the cursor stands, empty or `nil` when there is none: a word that is being typed starts no clause.
+    static func parse(tokens: [SQLToken], lexer: SQLLexer, typedName: Range<Int>? = nil) -> SQLOutline {
+        var reader = SyntaxReader(SyntaxTokens(tokens, lexer: lexer, typedName: typedName))
         reader.readStatements()
-        return SQLOutline(blocks: reader.blocks)
+        return SQLOutline(blocks: reader.blocks, typedName: typedName)
     }
 
     /// The innermost block around `offset`: a block starts after its first token's start, the statement's holds everything.

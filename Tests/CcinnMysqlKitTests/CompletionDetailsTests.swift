@@ -31,7 +31,8 @@ struct CompletionDetailsTests {
         #expect(Self.item("TABLE ord|", "orders", options: options)?.insertText == "orders")
         #expect(Self.item("SELECT * FROM orders UNION TABLE ord|", "orders", options: options)?.insertText == "orders")
         #expect(Self.item("SELECT * FROM ord| PARTITION (p0)", "orders", options: options)?.insertText == "orders")
-        #expect(Self.item("SELECT * FROM orders o FOR UPDATE OF ord|", "orders", options: options)?.insertText == "orders")
+        #expect(Self.item("SELECT * FROM orders FOR UPDATE OF ord|", "orders", options: options)?.insertText == "orders")
+        #expect(Self.item("SELECT * FROM orders o FOR UPDATE OF o|", "o", options: options)?.insertText == "o", "its alias is its only name there")
         #expect(Self.item("SELECT * FROM ord| FORCE INDEX (i)", "orders", options: options)?.insertText == "orders o")
         #expect(Self.snippets("SELECT * FROM orders o JOIN cus| PARTITION (p0)").isEmpty)
     }

@@ -26,8 +26,11 @@ extension SyntaxReader {
 
     private mutating func readArguments(_ call: String, _ context: ExpressionContext) {
         var context = context
+        context.isSum = CompletionKeywords.callsOfSums.contains(call)
+        context.isSimple = call == "JSON_VALUE"
+        if CompletionKeywords.callsWithoutArguments.contains(call) { offer(.nothing) }
         if CompletionKeywords.callsWithUnit.contains(call) {
-            readUnitArgument(followers: context.followers)
+            readUnitArgument(call, followers: context.followers)
             context.followers = []
         }
         if startsQuery(in: context), word != "VALUES" {
@@ -37,12 +40,16 @@ extension SyntaxReader {
         repeat {
             readExpression(context)
             context.openers = []
-            if word == "FROM" { context.followers = context.followers.filter { $0 != "FROM" } }
+            // `SUBSTRING(s FROM 1 FOR 2)`
+            if word == "FROM" { context.followers = call.hasPrefix("SUBSTR") ? ["FOR"] : [] }
+            if word == "FOR" { context.followers = [] }
         } while readArgumentSeparator(call, context)
     }
 
-    private mutating func readUnitArgument(followers: [String]) {
-        offer(.intervalUnit, CompletionKeywords.intervalUnits)
+    /// A unit before the other arguments; only EXTRACT takes those of several parts.
+    private mutating func readUnitArgument(_ call: String, followers: [String]) {
+        let units = CompletionKeywords.intervalUnits
+        offer(.intervalUnit, call == "EXTRACT" ? units : units.filter { !$0.contains("_") })
         if CompletionKeywords.intervalUnitWords.contains(word) || isName { next() }
         offer(.keywords, followers)
     }
@@ -52,14 +59,19 @@ extension SyntaxReader {
         switch word {
         case ",":
             next()
-            if call == "CONVERT" { readDataType(CompletionKeywords.castTypes) }
-        case "AS", "RETURNING":
+            readAfterComma(call)
+        case "AS":
+            next()
+            readCastType()
+        case "RETURNING":
             next()
             readDataType(CompletionKeywords.castTypes)
-            accept("ARRAY")
+            readJSONReplies()
+        case "NULL" where call == "JSON_VALUE", "DEFAULT" where call == "JSON_VALUE", "ERROR" where call == "JSON_VALUE":
+            readJSONReplies()
         case "USING":
             next()
-            readCharacterSet()
+            readCharacterSet(orDefault: false)
             offer(.keywords)
         case "SEPARATOR":
             readSeparator()
@@ -76,6 +88,57 @@ extension SyntaxReader {
             readAnything(context.block)
         }
         return true
+    }
+
+    /// Where the argument after a comma is of a kind of its own.
+    private mutating func readAfterComma(_ call: String) {
+        switch call {
+        case "CONVERT":
+            readCastType()
+        case "JSON_VALUE":
+            readJSONPath()
+            offer(.keywords, ["RETURNING"] + CompletionKeywords.jsonReplies.texts)
+        default:
+            if CompletionKeywords.callsWithInterval.contains(call) { offer(.keywords, ["INTERVAL"]) }
+        }
+    }
+
+    private mutating func readCastType() {
+        let type = readDataType(CompletionKeywords.castTypes)
+        offer(.keywords, type == "CHAR" ? ["CHARACTER SET"] : [])
+        if word == "CHARACTER" || word == "CHARSET", acceptPhrase(CompletionKeywords.characterSetOption) != nil {
+            readCharacterSet(orDefault: false)
+        }
+        accept("ARRAY")
+        offer(.keywords)
+    }
+
+    /// A JSON path is a string.
+    @discardableResult
+    mutating func readJSONPath() -> Bool {
+        offer(.nothing)
+        guard source.isString(at: index) else { return false }
+        next()
+        return true
+    }
+
+    /// `DEFAULT '0' ON EMPTY ERROR ON ERROR`.
+    mutating func readJSONReplies() {
+        var occasions = 0
+        while occasions < 2 {
+            offer(.keywords, CompletionKeywords.jsonReplies.texts.filter { occasions == 0 || !$0.hasSuffix("EMPTY") })
+            guard let reply = acceptPhrase(CompletionKeywords.jsonReplies) else { return }
+            if reply == "DEFAULT" {
+                offer(.nothing)
+                next()
+                offer(.keywords, occasions == 0 ? CompletionKeywords.jsonOccasions.texts : ["ON ERROR"])
+                guard let occasion = acceptPhrase(CompletionKeywords.jsonOccasions) else { return }
+                occasions = occasion.hasSuffix("ERROR") ? 2 : occasions + 1
+            } else {
+                occasions = reply.hasSuffix("ERROR") ? 2 : occasions + 1
+            }
+        }
+        offer(.keywords)
     }
 
     /// `GROUP_CONCAT(… ORDER BY a DESC)`.
@@ -124,60 +187,92 @@ extension SyntaxReader {
     }
 
     private mutating func readWindowSpecification(block: Int) {
-        var keys = ExpressionContext(clause: .window, block: block)
         while !atEnd, word != ")" {
             switch word {
-            case "PARTITION":
-                next()
-                readBy()
-                keys.followers = CompletionKeywords.windowClauses.filter { $0 != "PARTITION BY" }
-                readExpressionList(keys)
-            case "ORDER":
-                next()
-                readBy()
-                keys.followers = CompletionKeywords.windowClauses.filter { !$0.hasSuffix(" BY") }
-                readSortKeys(keys)
-            case "ROWS", "RANGE", "GROUPS":
-                next()
-                offer(.keywords, CompletionKeywords.windowFrameStarts)
-                readWindowFrame()
-            default:
-                if isName {
-                    next()
-                    offer(.keywords, CompletionKeywords.windowClauses)
-                } else if endsParentheses, word != "ORDER" {
-                    return
-                } else {
-                    skipAnything()
-                }
+            case "PARTITION": readPartitionKeys(block)
+            case "ORDER": readWindowOrder(block)
+            default: if !readWindowPart() { return }
             }
         }
     }
 
-    private mutating func readWindowFrame() {
-        while !atEnd, word != ")" {
-            if let phrase = acceptPhrase(CompletionKeywords.windowFrames) {
-                switch phrase {
-                case "BETWEEN", "AND": offer(.keywords, CompletionKeywords.windowFrameBounds)
-                default: offer(.keywords, ["AND"])
-                }
+    private mutating func readPartitionKeys(_ block: Int) {
+        next()
+        readBy()
+        var keys = ExpressionContext(clause: .window, block: block)
+        keys.followers = CompletionKeywords.windowClauses.filter { $0 != "PARTITION BY" }
+        readExpressionList(keys)
+    }
+
+    private mutating func readWindowOrder(_ block: Int) {
+        next()
+        readBy()
+        var keys = ExpressionContext(clause: .window, block: block)
+        keys.followers = CompletionKeywords.windowClauses.filter { !$0.hasSuffix(" BY") }
+        readSortKeys(keys)
+    }
+
+    /// The frame, the name of the window built on, or the unknown, which is skipped; `false` at a word that ends the
+    /// parentheses.
+    private mutating func readWindowPart() -> Bool {
+        switch word {
+        case "ROWS", "RANGE", "GROUPS":
+            next()
+            offer(.keywords, CompletionKeywords.windowFrameStarts)
+            readWindowFrame()
+        default:
+            if isName {
+                next()
+                offer(.keywords, CompletionKeywords.windowClauses)
             } else if endsParentheses {
-                return
+                return false
             } else {
                 skipAnything()
-                offer(.keywords, ["PRECEDING", "FOLLOWING"])
             }
         }
+        return true
+    }
+
+    /// `BETWEEN 1 PRECEDING AND CURRENT ROW`, or where the frame starts, after ROWS, RANGE or GROUPS.
+    private mutating func readWindowFrame() {
+        let isRange = accept("BETWEEN")
+        if isRange { offer(.keywords, CompletionKeywords.windowFrameBounds.filter { $0 != "UNBOUNDED FOLLOWING" }) }
+        readFrameBound(takes: isRange ? ["PRECEDING", "FOLLOWING"] : ["PRECEDING"])
+        if isRange {
+            offer(.keywords, ["AND"])
+            if accept("AND") {
+                offer(.keywords, CompletionKeywords.windowFrameBounds.filter { $0 != "UNBOUNDED PRECEDING" })
+                readFrameBound(takes: ["PRECEDING", "FOLLOWING"])
+            }
+        }
+        offer(.keywords)
+        while !atEnd, word != ")", !endsParentheses { skipAnything() }
+    }
+
+    /// UNBOUNDED PRECEDING, CURRENT ROW, `1 FOLLOWING`, `INTERVAL 1 DAY PRECEDING`.
+    private mutating func readFrameBound(takes directions: [String]) {
+        if acceptPhrase(CompletionKeywords.windowFrames) != nil { return }
+        guard !atEnd, word != ")", word != "AND", !endsParentheses else { return }
+        let isInterval = accept("INTERVAL")
+        offer(.nothing)
+        skipAnything()
+        if isInterval {
+            offer(.intervalUnit, CompletionKeywords.intervalUnits)
+            if CompletionKeywords.intervalUnitWords.contains(word) { next() }
+        }
+        offer(.keywords, directions)
+        if word == "PRECEDING" || word == "FOLLOWING" { next() }
     }
 
     // MARK: Types, character sets, collations
 
-    /// A data type with its length and the words that belong to it. What follows it is the caller's.
-    mutating func readDataType(_ types: [String]) {
+    /// A data type with its length and the words that belong to it; its first word. What follows it is the caller's.
+    @discardableResult
+    mutating func readDataType(_ types: [String]) -> String {
         offer(.dataType, types)
         let first = word
         let isType = CompletionKeywords.typeWords.contains(first) || (isName && !CompletionKeywords.columnAttributes.starts.contains(first))
-        guard isType else { return }
+        guard isType else { return "" }
         next()
         switch first {
         case "DOUBLE": accept("PRECISION")
@@ -186,12 +281,15 @@ extension SyntaxReader {
         default: break
         }
         if word == "VARYING" { next() }
+        // These are nothing without their parentheses.
+        if CompletionKeywords.typesWithArguments.contains(first) { offer(.nothing) }
         skipParentheses()
+        return first
     }
 
     /// The name after CHARACTER SET, NAMES or USING.
-    mutating func readCharacterSet() {
-        offer(.characterSet, ["DEFAULT"])
+    mutating func readCharacterSet(orDefault: Bool = true) {
+        offer(.characterSet, orDefault ? ["DEFAULT"] : [])
         if isName || source.isString(at: index) || word == "BINARY" || word == "DEFAULT" { next() }
     }
 

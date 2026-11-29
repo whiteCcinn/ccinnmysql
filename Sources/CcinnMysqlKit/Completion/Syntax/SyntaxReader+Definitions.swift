@@ -8,56 +8,66 @@ extension SyntaxReader {
         blocks[block].verb = .ddl
         next()
         offer(.keywords, CompletionKeywords.createObjects.texts)
-        readDefinitionPrefix(CompletionKeywords.createObjects)
-        guard let object = acceptPhrase(CompletionKeywords.createObjects) else { return }
+        let objects = readDefinitionPrefix(CompletionKeywords.createObjects, defined: CompletionKeywords.definedObjects)
+        guard let object = acceptPhrase(objects) else { return }
         let kind = object.split(separator: " ").first { !CompletionKeywords.objectModifiers.contains(String($0)) } ?? ""
         switch kind {
         case "TABLE": readCreateTable(block)
         case "VIEW": readViewDefinition(block)
-        case "INDEX": readCreateIndex(block)
+        case "INDEX": readCreateIndex(block, IndexKind(object))
         case "DATABASE", "SCHEMA":
             readNewName()
-            readDatabaseOptions()
+            readDatabaseOptions(CompletionKeywords.databaseOptions.texts)
         case "TRIGGER": readCreateTrigger(block)
-        case "PROCEDURE", "FUNCTION": readCreateRoutine(block)
-        case "EVENT": readEvent(block)
-        case "USER", "ROLE": readAccount()
+        case "PROCEDURE", "FUNCTION": readCreateRoutine(block, isFunction: kind == "FUNCTION")
+        case "EVENT": readEvent(block, isNew: true)
+        case "USER": readAccounts(isNew: true)
+        case "ROLE":
+            repeat {
+                offer(.nothing)
+                readAccountName()
+                offer(.nothing)
+            } while accept(",")
         default:
             readNewName()
         }
     }
 
-    /// OR REPLACE, ALGORITHM, DEFINER, SQL SECURITY, TEMPORARY, …, before the kind of object.
-    private mutating func readDefinitionPrefix(_ objects: KeywordPhrases) {
-        while !atEnd {
-            switch word {
-            case "OR":
-                next()
-                offer(.keywords, ["REPLACE"])
-                accept("REPLACE")
-            case "ALGORITHM":
-                next()
-                offer(.nothing)
-                accept("=")
-                offer(.keywords, CompletionKeywords.viewAlgorithms)
-                next()
-            case "DEFINER":
-                next()
-                offer(.nothing)
-                accept("=")
-                offer(.keywords, ["CURRENT_USER"])
-                readAccountName()
-            case "SQL":
-                next()
-                offer(.keywords, ["SECURITY DEFINER", "SECURITY INVOKER"])
-                accept("SECURITY")
-                offer(.keywords, ["DEFINER", "INVOKER"])
-                next()
-            default:
-                return
-            }
-            offer(.keywords, CompletionKeywords.afterDefinitionPrefix)
+    /// OR REPLACE, ALGORITHM, DEFINER and SQL SECURITY, in that order, before the kind of object; the kinds that can follow:
+    /// `objects` where there were none of them, `defined` after DEFINER, a view after the others.
+    private mutating func readDefinitionPrefix(_ objects: KeywordPhrases, defined: KeywordPhrases) -> KeywordPhrases {
+        let security: [String] = CompletionKeywords.security.texts
+        var kinds = objects
+        if word == "OR" {
+            next()
+            offer(.keywords, ["REPLACE"])
+            accept("REPLACE")
+            kinds = CompletionKeywords.replacedObjects
+            offer(.keywords, kinds.texts + ["ALGORITHM", "DEFINER"] + security)
         }
+        if word == "ALGORITHM" {
+            next()
+            offer(.nothing)
+            accept("=")
+            offer(.keywords, CompletionKeywords.viewAlgorithms)
+            next()
+            kinds = CompletionKeywords.views
+            offer(.keywords, kinds.texts + ["DEFINER"] + security)
+        }
+        if word == "DEFINER" {
+            next()
+            offer(.nothing)
+            accept("=")
+            offer(.keywords, ["CURRENT_USER"])
+            readAccountName()
+            if kinds.texts != CompletionKeywords.views.texts { kinds = defined }
+            offer(.keywords, kinds.texts + security)
+        }
+        if word == "SQL", acceptPhrase(CompletionKeywords.security) != nil {
+            kinds = CompletionKeywords.views
+            offer(.keywords, kinds.texts)
+        }
+        return kinds
     }
 
     /// `user@host`, `'user'@'host'`, CURRENT_USER.
@@ -78,7 +88,7 @@ extension SyntaxReader {
         if isName || source.isString(at: index) { _ = readNewPath() }
     }
 
-    private mutating func readNewPath() -> [String] {
+    mutating func readNewPath() -> [String] {
         var path = [source.name(at: index)]
         next()
         while accept(".") {
@@ -90,334 +100,18 @@ extension SyntaxReader {
         return path
     }
 
-    // MARK: CREATE TABLE
-
-    private mutating func readCreateTable(_ block: Int) {
-        offer(.nothing)
-        guard isName else { return }
-        let table = readNewPath()
-        offer(.keywords, ["LIKE", "AS", "SELECT"] + CompletionKeywords.tableOptions.texts)
-        if accept("LIKE") {
-            readTable(block, role: .target)
-            return
-        }
-        if word == "(", !opensQuery(at: index) {
-            readParentheses { (reader: inout SyntaxReader) -> Void in
-                repeat { reader.readTableElement(block, table: table) } while reader.accept(",")
-            }
-        }
-        readTableOptions(block, table: table)
-    }
-
-    /// A column, index or constraint of a CREATE TABLE. Ends at the comma or parenthesis after it.
-    private mutating func readTableElement(_ block: Int, table: [String]) {
-        offer(.keywords, CompletionKeywords.tableElements.texts)
-        if word == "LIKE" {
-            next()
-            readTable(block, role: .target)
-        } else if source.kind(at: index) != .quotedIdentifier, let element = acceptTableElement() {
-            readConstraint(element, block, table: table)
-        } else if let name = acceptName() {
-            blocks[block].definedColumns.append(name)
-            readColumnDefinition(block, table: table, places: [])
-        }
-        skipElement()
-    }
-
-    /// KEY, INDEX, … may be names of columns only when quoted; CHECK and PERIOD need what follows them.
-    private mutating func acceptTableElement() -> String? {
-        guard CompletionKeywords.tableElements.starts.contains(word) else { return nil }
-        if word == "PERIOD", word(after: 1) != "FOR" { return nil }
-        return acceptPhrase(CompletionKeywords.tableElements)
-    }
-
-    /// Up to the comma or the parenthesis that ends an element.
-    private mutating func skipElement() {
-        while !atEnd, word != ",", word != ")", word != ";" { skipAnything() }
-    }
-
-    /// `element` (INDEX, PRIMARY KEY, CONSTRAINT, …) has been read.
-    private mutating func readConstraint(_ element: String, _ block: Int, table: [String]) {
-        switch element {
-        case "CONSTRAINT":
-            offer(.keywords, CompletionKeywords.constraints.texts)
-            if !CompletionKeywords.constraints.starts.contains(word), isName { next() }
-            offer(.keywords, CompletionKeywords.constraints.texts)
-            if let constraint = acceptPhrase(CompletionKeywords.constraints) { readConstraint(constraint, block, table: table) }
-        case "CHECK":
-            offer(.nothing)
-            readCheck(block)
-            offer(.keywords, ["ENFORCED", "NOT ENFORCED"])
-        case "FOREIGN KEY":
-            readIndexName()
-            readIndexColumns(table)
-            offer(.keywords, ["REFERENCES"])
-            if accept("REFERENCES") { readReference(block) }
-        case "PERIOD FOR SYSTEM_TIME":
-            readIndexColumns(table)
-        default:
-            readIndexName()
-            readIndexColumns(table)
-            readIndexOptions()
-        }
-    }
-
-    private mutating func readIndexName() {
-        offer(.keywords, ["USING BTREE", "USING HASH"])
-        _ = acceptPhrase(CompletionKeywords.ifNotExists)
-        if word != "USING", isName { next() }
-        readIndexMethod()
-    }
-
-    private mutating func readIndexMethod() {
-        guard word == "USING" || word == "TYPE" else { return }
-        next()
-        offer(.keywords, CompletionKeywords.indexMethods.texts)
-        _ = acceptPhrase(CompletionKeywords.indexMethods)
-        offer(.keywords, ["ON"])
-    }
-
-    /// `(a, b(10) DESC, (expression))`.
-    private mutating func readIndexColumns(_ table: [String]) {
-        _ = readNames(followers: CompletionKeywords.sortDirections) { (names: [String]) -> CompletionPosition.Slot in
-            .column(.ddl(table: table), listed: names)
-        }
-    }
-
-    private mutating func readIndexOptions() {
-        offer(.keywords, CompletionKeywords.indexOptions)
-        while !atEnd, word != ",", word != ")", word != ";" {
-            let option = word
-            if option == "USING" {
-                readIndexMethod()
-            } else {
-                skipAnything()
-                offerOptionValue(option)
-                accept("=")
-                offerOptionValue(option)
-                if word != ",", word != ")", word != ";" { skipAnything() }
-            }
-            offer(.keywords, CompletionKeywords.indexOptions)
-        }
-    }
-
-    /// `(condition)` of a CHECK, `(expression)` of a generated column.
-    private mutating func readCheck(_ block: Int) {
-        readParentheses { (reader: inout SyntaxReader) -> Void in
-            reader.readQueryOrList(ExpressionContext(clause: .other, block: block))
-        }
-    }
-
-    /// `REFERENCES t (a) ON DELETE CASCADE`, from the table on.
-    private mutating func readReference(_ block: Int) {
-        offer(.table(.target))
-        guard isName else { return }
-        let path = readPath(of: .table(.target)).parts
-        readIndexColumns(path)
-        offer(.keywords, CompletionKeywords.referenceOptions.texts)
-        while let option = acceptPhrase(CompletionKeywords.referenceOptions) {
-            if option.hasPrefix("ON") {
-                offer(.keywords, CompletionKeywords.referenceActions.texts)
-                _ = acceptPhrase(CompletionKeywords.referenceActions)
-            }
-            offer(.keywords, CompletionKeywords.referenceOptions.texts)
-        }
-    }
-
-    /// The type and the attributes of a column whose name has been read. `places` may end it: FIRST, AFTER.
-    mutating func readColumnDefinition(_ block: Int, table: [String], places: [String]) {
-        readDataType(CompletionKeywords.dataTypes)
-        let attributes = CompletionKeywords.columnAttributes.texts + places
-        offer(.keywords, attributes)
-        while !atEnd, word != ",", word != ")", word != ";" {
-            let position = index
-            if word == "AFTER" || word == "FIRST", !places.isEmpty {
-                if accept("AFTER") {
-                    offer(.column(.ddl(table: table), listed: []))
-                    if isName { _ = readPath(of: .column) }
-                } else {
-                    next()
-                }
-            } else if let attribute = acceptPhrase(CompletionKeywords.columnAttributes) {
-                readValue(of: attribute, block)
-            }
-            if index == position { skipAnything() }
-            offer(.keywords, attributes)
-        }
-    }
-
-    private mutating func readValue(of attribute: String, _ block: Int) {
-        switch attribute {
-        case "DEFAULT":
-            offer(.keywords, CompletionKeywords.columnDefaults)
-            if word == "(" { readCheck(block) } else { next() }
-            skipParentheses()
-        case "DEFAULT CURRENT_TIMESTAMP", "ON UPDATE CURRENT_TIMESTAMP":
-            skipParentheses()
-        case "ON UPDATE", "ON DELETE":
-            offer(.keywords, ["CURRENT_TIMESTAMP"] + CompletionKeywords.referenceActions.texts)
-            if acceptPhrase(CompletionKeywords.referenceActions) == nil { next() }
-        case "MATCH":
-            offer(.keywords, ["FULL", "PARTIAL", "SIMPLE"])
-            next()
-        case "COMMENT", "SRID":
-            offer(.nothing)
-            next()
-        case "COLLATE":
-            readCollation()
-        case "CHARACTER SET", "CHARSET":
-            readCharacterSet()
-        case "GENERATED ALWAYS AS", "AS":
-            offer(.nothing)
-            readCheck(block)
-        case "CHECK":
-            offer(.nothing)
-            readCheck(block)
-        case "REFERENCES":
-            readReference(block)
-        case "COLUMN_FORMAT":
-            offer(.keywords, ["FIXED", "DYNAMIC", "DEFAULT"])
-            next()
-        case "STORAGE":
-            offer(.keywords, ["DISK", "MEMORY"])
-            next()
-        case "CONSTRAINT":
-            offer(.keywords, ["CHECK"])
-            if word != "CHECK", isName { next() }
-        default:
-            break
-        }
-    }
-
-    // MARK: Table options
-
-    /// Options after a table's definitions, and the query that may end a CREATE TABLE.
-    mutating func readTableOptions(_ block: Int, table: [String]) {
-        offer(.keywords, CompletionKeywords.tableOptions.texts)
-        while !atEnd, word != ";" {
-            if word == "AS" || word == "SELECT" || word == "WITH" || word == "TABLE" || word == "VALUES" || word == "(" {
-                if accept("AS") { offer(.keywords, CompletionKeywords.queryStarters) }
-                if word == "WITH" || startsQueryTerm {
-                    readDefiningQuery(block)
-                    return
-                }
-            }
-            if word == "PARTITION" || word == "SUBPARTITION" {
-                readPartitioning(block, table: table)
-                return
-            }
-            readTableOption()
-            accept(",")
-            offer(.keywords, CompletionKeywords.tableOptions.texts)
-        }
-    }
-
-    /// `ENGINE [=] InnoDB`, `DEFAULT CHARSET = utf8mb4`.
-    mutating func readTableOption() {
-        let position = index
-        let option = acceptPhrase(CompletionKeywords.tableOptions) ?? ""
-        if index == position { skipAnything() }
-        offerOptionValue(option)
-        if accept("=") {
-            offerOptionValue(option)
-            skipOptionValue()
-        } else if Self.takesValue(option) {
-            skipOptionValue()
-        }
-    }
-
-    private static func takesValue(_ option: String) -> Bool {
-        !option.isEmpty && option != "IGNORE" && option != "REPLACE" && option != "WITH SYSTEM VERSIONING"
-    }
-
-    private mutating func skipOptionValue() {
-        if word != ",", word != ")", word != ";", !CompletionKeywords.queryStarters.contains(word) { skipAnything() }
-    }
-
-    /// What the option read last may be set to.
-    private mutating func offerOptionValue(_ option: String) {
-        switch option {
-        case "ENGINE": offer(.engine)
-        case "CHARACTER SET", "CHARSET", "DEFAULT CHARACTER SET", "DEFAULT CHARSET": offer(.characterSet, ["DEFAULT"])
-        case "COLLATE", "DEFAULT COLLATE": offer(.collation)
-        case "ROW_FORMAT": offer(.keywords, CompletionKeywords.rowFormats)
-        case "ALGORITHM": offer(.keywords, CompletionKeywords.alterAlgorithms)
-        case "LOCK": offer(.keywords, CompletionKeywords.alterLocks)
-        case "AS", "SELECT", "IGNORE", "REPLACE": offer(.keywords, CompletionKeywords.queryStarters)
-        default: offer(.nothing)
-        }
-    }
-
-    /// The query of CREATE TABLE … AS or of a view, which sees nothing of the definition.
-    private mutating func readDefiningQuery(_ block: Int, tail: [String] = []) {
-        let outerTail = queryTail
-        queryTail = (depth, tail)
-        let query = openBlock(.select, nesting: .derivedTable, parent: block)
-        readQuery(query)
-        closeBlock(query)
-        queryTail = outerTail
-    }
-
-    private mutating func readPartitioning(_ block: Int, table: [String]) {
-        while !atEnd, word != ";" {
-            switch word {
-            case "PARTITION", "SUBPARTITION":
-                next()
-                offer(.keywords, ["BY"])
-                accept("BY")
-                offer(.keywords, CompletionKeywords.partitionings.texts)
-            case "(":
-                readPartitionParentheses(block, table: table)
-                offer(.keywords, CompletionKeywords.partitionings.texts)
-            default:
-                if acceptPhrase(CompletionKeywords.partitionings) != nil {
-                    offer(.nothing)
-                } else if word == "AS" || word == "SELECT" {
-                    accept("AS")
-                    if startsQueryTerm { readDefiningQuery(block) }
-                    return
-                } else {
-                    skipAnything()
-                    offer(.keywords, CompletionKeywords.partitionings.texts)
-                }
-            }
-        }
-    }
-
-    /// `(created_at)`, or the partitions' definitions.
-    private mutating func readPartitionParentheses(_ block: Int, table: [String]) {
-        if word(after: 1) == "PARTITION" {
-            readParentheses { (reader: inout SyntaxReader) -> Void in
-                while !reader.atEnd, reader.word != ")" {
-                    reader.offer(.keywords, CompletionKeywords.partitionDefinitions)
-                    if reader.accept("PARTITION") {
-                        reader.offer(.nothing)
-                        reader.next()
-                    } else if reader.acceptPhrase(CompletionKeywords.partitionValues) == nil {
-                        reader.skipAnything()
-                    }
-                    reader.offer(.keywords, CompletionKeywords.partitionValues.texts)
-                }
-            }
-            return
-        }
-        readParentheses { (reader: inout SyntaxReader) -> Void in
-            reader.offer(.column(.ddl(table: table), listed: []), CompletionKeywords.partitionDefinitions)
-            reader.readQueryOrList(ExpressionContext(clause: .other, block: block))
-        }
-    }
-
     // MARK: Indexes
 
-    private mutating func readCreateIndex(_ block: Int) {
+    private mutating func readCreateIndex(_ block: Int, _ kind: IndexKind) {
         offer(.nothing)
         if word != "ON", word != "USING", isName { next() }
-        offer(.keywords, CompletionKeywords.afterIndexName)
+        offer(.keywords, kind.isOrdinary ? CompletionKeywords.afterIndexName : ["ON"])
         readIndexMethod()
-        guard accept("ON"), let table = readTable(block, role: .target) else { return }
+        offer(.keywords, ["ON"])
+        guard accept("ON"), let table = readTable(block, role: .base) else { return }
         offer(.nothing)
-        readIndexColumns(table)
-        readIndexOptions()
+        readIndexColumns(table, isSorted: kind.isOrdinary)
+        readIndexOptions(kind.options, statementOptions: CompletionKeywords.indexStatementOptions)
     }
 
     // MARK: Views, triggers, routines, events, databases, accounts
@@ -438,10 +132,10 @@ extension SyntaxReader {
         readNewName()
         offer(.keywords, CompletionKeywords.triggerTimes.texts)
         guard let time = acceptPhrase(CompletionKeywords.triggerTimes) else { return }
-        offer(.table(.target))
+        offer(.table(.base))
         guard isName else { return }
         let start = index
-        let path = readPath(of: .table(.target))
+        let path = readPath(of: .table(.base))
         for (row, event) in [("NEW", "DELETE"), ("OLD", "INSERT")] where path.isComplete && !time.contains(event) {
             blocks[block].sources.append(SQLOutline.Source(kind: .table(path: path.parts), alias: row, columnAliases: nil,
                                                            range: range(from: start), isJoined: false))
@@ -453,38 +147,40 @@ extension SyntaxReader {
             if isName { next() }
         }
         // The body sees the rows NEW and OLD.
-        expectBody(nesting: .subquery, parent: block)
+        expectBody(of: .function, nesting: .subquery, parent: block)
     }
 
-    private mutating func readCreateRoutine(_ block: Int) {
+    private mutating func readCreateRoutine(_ block: Int, isFunction: Bool) {
         readNewName()
         offer(.nothing)
-        readParentheses { (reader: inout SyntaxReader) -> Void in reader.readParameters() }
-        while !atEnd, word != ";" {
-            offer(.keywords, CompletionKeywords.routineOptions.texts)
-            if word == "BEGIN" || word == "RETURN" { break }
-            let position = index
-            let option = acceptPhrase(CompletionKeywords.routineOptions)
-            switch option {
-            case "RETURNS":
+        readParentheses { (reader: inout SyntaxReader) -> Void in reader.readParameters(haveModes: !isFunction) }
+        if isFunction {
+            offer(.keywords, ["RETURNS"])
+            if accept("RETURNS") {
                 readDataType(CompletionKeywords.dataTypes)
-                if acceptPhrase(CompletionKeywords.characterSetOption) != nil { readCharacterSet() }
-            case "COMMENT":
-                offer(.nothing)
-                next()
-            case nil where index == position:
-                if source.kind(at: index) == .keyword { return }
-                skipAnything()
-            default:
-                break
+                if acceptPhrase(CompletionKeywords.characterSetOption) != nil { readCharacterSet(orDefault: false) }
             }
         }
-        offer(.keywords, CompletionKeywords.routineOptions.texts)
+        // A return value may be any expression, a body any statement: the likeliest are offered.
+        readRoutineOptions(followers: isFunction ? ["BEGIN", "RETURN"] : ["BEGIN"])
+        routine = isFunction ? .function : .procedure
     }
 
-    private mutating func readParameters() {
+    /// DETERMINISTIC, SQL SECURITY, COMMENT, … up to the body.
+    private mutating func readRoutineOptions(followers: [String], options: KeywordPhrases = CompletionKeywords.routineOptions) {
+        while true {
+            offer(.keywords, followers + options.texts)
+            guard !atEnd, word != ";", let option = acceptPhrase(options) else { return }
+            if option == "COMMENT" {
+                offer(.nothing)
+                next()
+            }
+        }
+    }
+
+    private mutating func readParameters(haveModes: Bool) {
         repeat {
-            offer(.keywords, CompletionKeywords.parameterModeList)
+            offer(.nothing, haveModes ? CompletionKeywords.parameterModeList : [])
             if CompletionKeywords.parameterModes.contains(word) { next() }
             offer(.nothing)
             guard isName else { return }
@@ -496,32 +192,55 @@ extension SyntaxReader {
     }
 
     /// The statement a trigger, routine or event runs comes next, as a block of its own.
-    private mutating func expectBody(nesting: SQLOutline.Nesting, parent: Int?) {
-        offer(.statementStart, ["BEGIN"] + CompletionKeywords.statementStarters)
+    private mutating func expectBody(of routine: Routine, nesting: SQLOutline.Nesting, parent: Int?) {
         statementNesting = (nesting, parent)
+        self.routine = routine
+        if atEnd { offer(.statementStart, ["BEGIN"] + starters().filter { $0 != "BEGIN" }) }
     }
 
-    private mutating func readEvent(_ block: Int) {
-        readNewName()
+    /// `ON SCHEDULE EVERY 1 DAY STARTS x ENDS y ON COMPLETION PRESERVE ENABLE COMMENT 'x' DO statement`, in this order.
+    private mutating func readEvent(_ block: Int, isNew: Bool) {
+        offer(isNew ? .nothing : .keywords)
+        if isName { _ = readNewPath() }
+        let options: [String] = CompletionKeywords.eventOptions.texts.filter { !isNew || $0 != "RENAME TO" }
+        var rest = isNew ? options.filter { $0.hasPrefix("ON SCHEDULE") } : options.filter { $0 != "STARTS" && $0 != "ENDS" }
         while !atEnd, word != ";" {
-            offer(.keywords, CompletionKeywords.eventOptions.texts)
             let position = index
-            switch acceptPhrase(CompletionKeywords.eventOptions) {
+            let offered = rest
+            offer(.keywords, rest)
+            let option = acceptPhrase(CompletionKeywords.eventOptions, offering: { offered.contains($0) }) ?? ""
+            if let place = options.firstIndex(of: option) {
+                let first = option.split(separator: " ").prefix(2)
+                rest = options[place...].filter { (other: String) -> Bool in
+                    let isSame = other.split(separator: " ").prefix(first.count) == first || Self.areStates(option, other)
+                    return !isSame && (option != "ON SCHEDULE AT" || (other != "STARTS" && other != "ENDS"))
+                }
+            }
+            switch option {
             case "DO":
-                expectBody(nesting: .statement, parent: nil)
+                expectBody(of: .procedure, nesting: .statement, parent: nil)
                 return
             case "ON SCHEDULE EVERY":
                 readEventInterval(block)
             case "ON SCHEDULE AT", "STARTS", "ENDS":
                 var context = ExpressionContext(clause: .other, block: block)
                 context.startsItem = false
-                context.followers = ["STARTS", "ENDS", "ON COMPLETION PRESERVE", "DO"]
+                context.followers = rest
                 readExpression(context)
+            case "COMMENT", "RENAME TO":
+                offer(.nothing)
+                next()
+                while accept(".") { next() }
             default:
                 if index == position { skipAnything() }
             }
         }
-        offer(.keywords, CompletionKeywords.eventOptions.texts)
+        offer(.keywords, rest)
+    }
+
+    /// ENABLE and the ways to DISABLE.
+    private static func areStates(_ first: String, _ second: String) -> Bool {
+        first.contains("ABLE") && second.contains("ABLE")
     }
 
     /// `EVERY 1 DAY`, `EVERY '1:30' HOUR_MINUTE`.
@@ -532,34 +251,65 @@ extension SyntaxReader {
         if CompletionKeywords.intervalUnitWords.contains(word) { next() }
     }
 
-    private mutating func readDatabaseOptions() {
-        offer(.keywords, CompletionKeywords.databaseOptions.texts)
-        while !atEnd, word != ";" {
+    private mutating func readDatabaseOptions(_ options: [String]) {
+        var rest = options
+        while true {
+            offer(.keywords, rest)
+            guard !atEnd, word != ";" else { return }
             let position = index
-            let option = acceptPhrase(CompletionKeywords.databaseOptions) ?? ""
+            let offered = rest
+            let option = acceptPhrase(CompletionKeywords.alteredDatabaseOptions, offering: { offered.contains($0) }) ?? ""
             if index == position { skipAnything() }
+            let group = Self.group(ofOption: option)
+            rest.removeAll { Self.group(ofOption: $0) == group }
             offerOptionValue(option)
             accept("=")
             offerOptionValue(option)
-            skipOptionValue()
-            offer(.keywords, CompletionKeywords.databaseOptions.texts)
+            if word != ";" { skipAnything() }
         }
     }
 
-    private mutating func readAccount() {
+    /// `'a'@'%' IDENTIFIED BY 'x', … REQUIRE SSL PASSWORD EXPIRE`: how each is identified, then what holds for all.
+    private mutating func readAccounts(isNew: Bool) {
+        var rest: [String] = CompletionKeywords.accountOptions.texts
         repeat {
             offer(.nothing)
             readAccountName()
-            offer(.keywords, CompletionKeywords.accountOptions.texts)
             while !atEnd, word != ",", word != ";" {
-                if acceptPhrase(CompletionKeywords.accountOptions) != nil {
-                    offer(.nothing)
-                } else if !atEnd {
-                    skipAnything()
-                    offer(.keywords, CompletionKeywords.accountOptions.texts)
+                let position = index
+                let offered = rest
+                if let option = acceptPhrase(CompletionKeywords.accountOptions, offering: { offered.contains($0) }) {
+                    rest = Self.accountOptions(after: option, rest, isNew: isNew)
+                    if CompletionKeywords.accountOptionsWithValue.contains(option) { readAccountValue(option) }
                 }
+                if index == position { skipAnything() }
             }
+            offer(.nothing, rest)
         } while accept(",")
+    }
+
+    /// The options have an order; only the last of them may be mixed.
+    private static func accountOptions(after option: String, _ rest: [String], isNew: Bool) -> [String] {
+        if option == "DEFAULT ROLE", !isNew { return [] }
+        let order: [String] = CompletionKeywords.accountOptions.texts
+        guard let place = order.firstIndex(of: option) else { return rest }
+        let later = order[min(place + 1, CompletionKeywords.mixedAccountOptions)...]
+        return later.filter { (other: String) -> Bool in
+            let isSame = other.split(separator: " ").first == option.split(separator: " ").first
+            return !isSame && rest.contains(other) && (isNew || other != "DEFAULT ROLE")
+        }
+    }
+
+    private mutating func readAccountValue(_ option: String) {
+        offer(.nothing)
+        next()
+        if option == "IDENTIFIED WITH" {
+            if word == "BY" || word == "AS" {
+                next()
+                offer(.nothing)
+                next()
+            }
+        }
     }
 
     // MARK: ALTER
@@ -568,11 +318,11 @@ extension SyntaxReader {
         blocks[block].verb = .ddl
         next()
         offer(.keywords, CompletionKeywords.alterObjects.texts)
-        readDefinitionPrefix(CompletionKeywords.alterObjects)
-        guard let object = acceptPhrase(CompletionKeywords.alterObjects) else { return }
+        let objects = readDefinitionPrefix(CompletionKeywords.alterObjects, defined: CompletionKeywords.alteredDefinitions)
+        guard let object = acceptPhrase(objects) else { return }
         switch object {
         case "TABLE", "IGNORE TABLE", "ONLINE TABLE", "TABLE IF EXISTS":
-            guard let table = readTable(block, role: .target) else { return }
+            guard let table = readTable(block, role: .base) else { return }
             readAlterTable(block, table: table)
         case "VIEW":
             offer(.table(.view))
@@ -580,152 +330,17 @@ extension SyntaxReader {
         case "DATABASE", "SCHEMA":
             offer(.database)
             if isName { next() }
-            readDatabaseOptions()
+            readDatabaseOptions(CompletionKeywords.alteredDatabaseOptions.texts)
         case "PROCEDURE", "FUNCTION":
             offer(object == "PROCEDURE" ? .procedure : .nothing)
             if isName { _ = readPath(of: .procedure) }
-            offer(.keywords, CompletionKeywords.routineOptions.texts)
+            readRoutineOptions(followers: [], options: CompletionKeywords.alteredRoutineOptions)
         case "EVENT":
-            readEvent(block)
+            readEvent(block, isNew: false)
         case "USER":
-            readAccount()
+            readAccounts(isNew: false)
         default:
             readNewName()
-        }
-    }
-
-    private mutating func readAlterTable(_ block: Int, table: [String]) {
-        repeat {
-            offer(.keywords, CompletionKeywords.alterTableActions.texts + CompletionKeywords.tableOptions.texts)
-            let position = index
-            if let action = acceptPhrase(CompletionKeywords.alterTableActions) {
-                readAlterAction(action, block, table: table)
-            } else if CompletionKeywords.tableOptions.starts.contains(word), word != "SELECT", word != "AS" {
-                if word == "PARTITION" {
-                    readPartitioning(block, table: table)
-                } else {
-                    readTableOption()
-                }
-            }
-            if index == position { next() }
-            skipElement()
-        } while accept(",")
-    }
-
-    private mutating func readAlterAction(_ action: String, _ block: Int, table: [String]) {
-        let words = action.split(separator: " ").map(String.init)
-        let verb = words.first ?? ""
-        let object = words.count > 1 ? words[1] : ""
-        switch verb {
-        case "ADD": readAdd(words.dropFirst().joined(separator: " "), block, table: table)
-        case "DROP": readDropAction(object, table: table)
-        case "MODIFY":
-            offer(.column(.ddl(table: table), listed: []))
-            readAlteredColumn(block, table: table)
-        case "CHANGE":
-            offer(.column(.ddl(table: table), listed: []))
-            guard isName else { return }
-            _ = readPath(of: .column)
-            offer(.nothing)
-            readAlteredColumn(block, table: table)
-        case "RENAME": readRenameAction(object, table: table)
-        case "ALTER": readAlterPart(object, table: table)
-        case "CONVERT":
-            readCharacterSet()
-            offer(.keywords, ["COLLATE"])
-            if accept("COLLATE") { readCollation() }
-        case "ORDER":
-            var context = ExpressionContext(clause: .orderBy, block: block)
-            context.startsItem = true
-            readSortKeys(context)
-        case "ALGORITHM", "LOCK":
-            offerOptionValue(action)
-            accept("=")
-            offerOptionValue(action)
-            skipOptionValue()
-        default:
-            offer(.nothing)
-        }
-        offer(.keywords)
-    }
-
-    private mutating func readAlteredColumn(_ block: Int, table: [String]) {
-        guard isName else { return }
-        _ = readPath(of: .column)
-        readColumnDefinition(block, table: table, places: CompletionKeywords.columnPlaces)
-    }
-
-    /// ADD [COLUMN] name …, ADD [COLUMN] (a …, b …), ADD INDEX …, ADD CONSTRAINT ….
-    private mutating func readAdd(_ object: String, _ block: Int, table: [String]) {
-        switch object {
-        case "", "COLUMN", "COLUMN IF NOT EXISTS":
-            offer(object.isEmpty ? .keywords : .nothing)
-            if word == "(" {
-                readParentheses { (reader: inout SyntaxReader) -> Void in
-                    repeat { reader.readTableElement(block, table: table) } while reader.accept(",")
-                }
-            } else if isName {
-                next()
-                readColumnDefinition(block, table: table, places: CompletionKeywords.columnPlaces)
-            }
-        case "PARTITION":
-            offer(.nothing)
-            if word == "(" { readPartitionParentheses(block, table: table) }
-        default:
-            readConstraint(object.replacingOccurrences(of: " IF NOT EXISTS", with: ""), block, table: table)
-        }
-    }
-
-    private mutating func readDropAction(_ object: String, table: [String]) {
-        switch object {
-        case "", "COLUMN":
-            offer(.column(.ddl(table: table), listed: []))
-            if isName { _ = readPath(of: .column) }
-        case "INDEX", "KEY":
-            offer(.index(table: table))
-            if isName { next() }
-        default:
-            offer(.nothing)
-        }
-    }
-
-    private mutating func readRenameAction(_ object: String, table: [String]) {
-        switch object {
-        case "COLUMN":
-            offer(.column(.ddl(table: table), listed: []))
-        case "INDEX", "KEY":
-            offer(.index(table: table))
-        case "":
-            offer(.keywords)
-            return
-        default:
-            offer(.database, isNewName: true)
-            return
-        }
-        guard isName else { return }
-        next()
-        offer(.keywords, ["TO"])
-        if accept("TO") {
-            offer(.nothing)
-            if isName { next() }
-        }
-    }
-
-    private mutating func readAlterPart(_ object: String, table: [String]) {
-        switch object {
-        case "", "COLUMN":
-            offer(.column(.ddl(table: table), listed: []))
-            guard isName else { return }
-            next()
-            offer(.keywords, CompletionKeywords.alterColumnActions.texts)
-            if acceptPhrase(CompletionKeywords.alterColumnActions) == "SET DEFAULT" { offer(.keywords, CompletionKeywords.columnDefaults) }
-        case "INDEX":
-            offer(.index(table: table))
-            guard isName else { return }
-            next()
-            offer(.keywords, CompletionKeywords.alterIndexActions)
-        default:
-            offer(.nothing)
         }
     }
 
@@ -740,7 +355,7 @@ extension SyntaxReader {
         let condition: [String] = object.hasSuffix("IF EXISTS") ? [] : ["IF EXISTS"]
         switch kind {
         case "TABLE", "TABLES":
-            readTableList(block, role: .target, openers: condition, followers: CompletionKeywords.dropBehaviours)
+            readTableList(block, role: .base, openers: condition, followers: CompletionKeywords.dropBehaviours)
         case "VIEW":
             readTableList(block, role: .view, openers: condition, followers: CompletionKeywords.dropBehaviours)
         case "DATABASE", "SCHEMA":
@@ -761,17 +376,17 @@ extension SyntaxReader {
         if word != "ON", isName { next() }
         offer(.keywords, ["ON"])
         if accept("ON") {
-            readTable(block, role: .target)
-            offer(.keywords, ["ALGORITHM", "LOCK"])
-            readIndexOptions()
+            readTable(block, role: .base)
+            offer(.keywords, CompletionKeywords.indexStatementOptions)
+            readIndexOptions([], statementOptions: CompletionKeywords.indexStatementOptions)
         }
     }
 
     mutating func readTruncate(_ block: Int) {
         blocks[block].verb = .ddl
         next()
-        readTable(block, role: .target, keywords: ["TABLE"])
-        if accept("TABLE") { readTable(block, role: .target) }
+        readTable(block, role: .base, keywords: ["TABLE"])
+        if accept("TABLE") { readTable(block, role: .base) }
         offer(.nothing)
     }
 
@@ -780,8 +395,10 @@ extension SyntaxReader {
         next()
         offer(.keywords, CompletionKeywords.renameObjects.texts)
         guard let object = acceptPhrase(CompletionKeywords.renameObjects), object != "USER" else { return }
+        var openers: [String] = CompletionKeywords.ifExists.texts
         repeat {
-            readTable(block, role: .target, keywords: CompletionKeywords.ifExists.texts)
+            readTable(block, role: .target, keywords: openers)
+            openers = []
             offer(.keywords, ["TO"])
             guard accept("TO") else { return }
             // Only the database before the new name can be suggested.
@@ -793,9 +410,11 @@ extension SyntaxReader {
 
     /// `a, b, c` of existing tables or views.
     mutating func readTableList(_ block: Int, role: CompletionPosition.TableRole, openers: [String] = [], followers: [String] = []) {
+        var openers = openers
         repeat {
             readTable(block, role: role, keywords: openers)
             offer(.keywords, followers)
+            openers = []
         } while accept(",")
     }
 }

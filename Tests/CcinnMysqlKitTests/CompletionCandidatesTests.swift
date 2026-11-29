@@ -785,6 +785,54 @@ struct CompletionCandidatesTests {
         #expect(Self.snippets("INSERT INTO t (|", schema: schema) == ["`order`, `吉隆坡`, `my col`, `a``b`, plain"])
     }
 
+    // MARK: Values outside queries, tables that are no views
+
+    @Test func noAggregatesWhereThereAreNoRows() {
+        for text in ["SET @x = |", "DO |", "CREATE TABLE t (a INT, CHECK (|", "CREATE FUNCTION f() RETURNS INT RETURN |"] {
+            let labels = Set(Self.labels(text))
+            #expect(labels.contains("CONCAT") && labels.isDisjoint(with: ["SUM", "COUNT", "ROW_NUMBER"]), "\(text)")
+        }
+        #expect(Self.labels("SET @x = (SELECT |").contains("SUM"))
+        #expect(Self.labels("SET @x = su|", invocation: 2).contains("SUM"), "asked twice, everything is offered")
+    }
+
+    @Test func tablesThatMustBeNoViews() {
+        let schema = SchemaSnapshot(currentDatabase: "shop", databases: ["shop", "crm"],
+                                    objectsByDatabase: ["shop": [.init(name: "orders", kind: .table), .init(name: "orders_view", kind: .view)],
+                                                        "crm": [.init(name: "contacts", kind: .table), .init(name: "contacts_view", kind: .view)]],
+                                    columnsByTable: [:])
+        for text in ["TRUNCATE |", "TRUNCATE TABLE |", "DROP TABLE |", "DROP TABLE a, |", "ALTER TABLE |", "CREATE INDEX i ON |", "CREATE TABLE t LIKE |",
+                     "CREATE TABLE t (a INT REFERENCES |", "CREATE TRIGGER t BEFORE INSERT ON |"] {
+            let labels = Self.labels(text, schema: schema)
+            #expect(labels.contains("orders") && !labels.contains("orders_view"), "\(text)")
+        }
+        #expect(Self.labels("DROP TABLE crm.|", schema: schema) == ["contacts"])
+        #expect(!Self.labels("DROP TABLE conta|", schema: schema).contains("crm.contacts_view"))
+        for text in ["INSERT INTO |", "SHOW CREATE TABLE |", "SELECT * FROM |", "LOCK TABLES |", "DROP VIEW |"] {
+            #expect(Self.labels(text, schema: schema).contains("orders_view"), "\(text)")
+        }
+    }
+
+    // MARK: Names of the query's own tables
+
+    @Test func lockedAndDeletedTablesAreThoseOfTheQuery() {
+        func names(_ text: String) -> [String] {
+            Self.complete(text).items.filter { $0.kind != .keyword }.map(\.insertText)
+        }
+        #expect(names("SELECT * FROM orders o JOIN customers ON o.customer_id = customers.id FOR UPDATE OF |") == ["o", "customers"])
+        #expect(names("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id FOR UPDATE OF o, |") == ["o", "c"])
+        #expect(names("SELECT * FROM (SELECT 1) d, orders o FOR SHARE OF |") == ["o"], "a derived table has no rows to lock")
+        #expect(names("DELETE | FROM orders o JOIN customers c ON o.customer_id = c.id") == ["o", "c"])
+        #expect(names("DELETE o, | FROM orders o JOIN customers c ON o.customer_id = c.id") == ["o", "c"])
+        #expect(names("DELETE o, c| FROM orders o JOIN customers c ON o.customer_id = c.id").first == "c")
+        #expect(names("DELETE shop.| FROM shop.orders, crm.contacts") == ["orders"])
+        #expect(names("DELETE | ").isEmpty)
+        #expect(Self.labels("DELETE |").contains("FROM"))
+        #expect(Self.complete("SELECT * FROM orders o FOR UPDATE OF |").autoOpen == .immediately)
+        #expect(Self.complete("DELETE | FROM orders o").autoOpen == .whenTyping, "FROM follows as often")
+        #expect(Self.complete("SELECT * FROM orders o FOR UPDATE OF |").missingColumns.isEmpty, "no columns are needed")
+    }
+
     /// Review 5: as the reviewer wrote it.
     @Test func aColumnTypedInFullBeatsOneUsedLately() {
         let columns = ["city_code", "city", "name_first", "name"].map { CompletionFixture.column($0) }
