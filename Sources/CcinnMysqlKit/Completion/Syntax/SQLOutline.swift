@@ -97,6 +97,8 @@ struct SQLOutline: Sendable, Equatable {
         var insertColumns: [String]?
         /// `WINDOW w AS (…)` names.
         var windows: [String] = []
+        /// `CREATE TABLE t (a INT, …)`: the columns defined, for the names its own keys and checks may use.
+        var definedColumns: [String] = []
     }
 
     /// Document order, every block after the blocks that enclose it. Never empty.
@@ -104,6 +106,17 @@ struct SQLOutline: Sendable, Equatable {
 
     /// The outline of one statement's significant tokens (no comments, no `;`). Linear; never traps.
     static func parse(tokens: [SQLToken], lexer: SQLLexer) -> SQLOutline {
-        SQLOutline(blocks: [Block(verb: .other, range: 0..<lexer.units.count, parent: nil, nesting: .statement)])
+        var reader = SyntaxReader(SyntaxTokens(tokens, lexer: lexer))
+        reader.readStatements()
+        return SQLOutline(blocks: reader.blocks)
+    }
+
+    /// The innermost block around `offset`: a block starts after its first token's start, the statement's holds everything.
+    func innermostBlock(at offset: Int) -> Int {
+        let inner = blocks.indices.last { (index: Int) -> Bool in
+            let range = blocks[index].range
+            return index > 0 && range.lowerBound < offset && offset <= range.upperBound
+        }
+        return inner ?? 0
     }
 }
