@@ -73,4 +73,7 @@ public struct SchemaSnapshot: Sendable {
     public func object(named name: String, in database: String) -> ObjectEntry? {
         indexes[database.lowercased()]?.object(named: name)
     }
+
+    /// The index of the current database, if it has loaded.
+    var currentIndex: SchemaIndex? { currentDatabase.flatMap { indexes[$0.lowercased()] } }
 }
