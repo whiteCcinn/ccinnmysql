@@ -7,7 +7,7 @@ extension SyntaxReader {
     mutating func readInsert(_ block: Int, verb: SQLOutline.Verb) {
         blocks[block].verb = verb
         next()
-        offer(.keywords, CompletionKeywords.insertPrefixes)
+        offer(.keywords, verb == .replace ? CompletionKeywords.replacePrefixes : CompletionKeywords.insertPrefixes)
         while CompletionKeywords.insertModifierWords.contains(word) {
             next()
             offer(.keywords, ["INTO"])
@@ -36,16 +36,16 @@ extension SyntaxReader {
         switch word {
         case "VALUES", "VALUE":
             readInsertValues(block)
-            offer(.keywords, CompletionKeywords.afterInsertRows)
+            offer(.keywords, insertTail(block, after: CompletionKeywords.afterInsertRows))
             readRowAlias(block, target: target)
         case "SET":
             next()
-            readAssignments(block, followers: CompletionKeywords.insertTail)
+            readAssignments(block, followers: insertTail(block, after: CompletionKeywords.afterInsertRows))
             readRowAlias(block, target: target)
         default:
             guard word == "WITH" || startsQueryTerm else { return nil }
             let outerTail = queryTail
-            queryTail = (depth, CompletionKeywords.insertTail)
+            queryTail = (depth, insertTail(block, after: CompletionKeywords.insertTail))
             // The query does not see the table written to.
             let query = openBlock(.select, nesting: .derivedTable, parent: block)
             readQuery(query)
@@ -99,6 +99,11 @@ extension SyntaxReader {
         blocks[block].sources.append(SQLOutline.Source(kind: .table(path: target), alias: alias, columnAliases: columns,
                                                        range: range(from: start), isJoined: false))
         offer(.keywords, CompletionKeywords.insertTail)
+    }
+
+    /// REPLACE has no rows to update.
+    private func insertTail(_ block: Int, after keywords: [String]) -> [String] {
+        blocks[block].verb == .replace ? keywords.filter { $0 == "RETURNING" } : keywords
     }
 
     private mutating func readInsertTail(_ block: Int, after query: Int?) {
@@ -172,8 +177,14 @@ extension SyntaxReader {
             list.openers = []
         }
         readSources(block, list)
-        if accept("SET") { readAssignments(block, followers: CompletionKeywords.afterAssignment) }
+        if accept("SET") { readAssignments(block, followers: changeClauses(block, CompletionKeywords.afterAssignment)) }
         readChangeClauses(block)
+    }
+
+    /// Rows of several tables have no order and no limit.
+    private func changeClauses(_ block: Int, _ keywords: [String]) -> [String] {
+        let isSimple = blocks[block].sources.count == 1 && !multiTableDeletes.contains(block)
+        return isSimple ? keywords : keywords.filter { $0 == "WHERE" }
     }
 
     /// WHERE, ORDER BY, LIMIT and RETURNING of an UPDATE or DELETE.
@@ -182,16 +193,16 @@ extension SyntaxReader {
         while !atEnd {
             switch word {
             case "WHERE":
-                readCondition(.where, block, followers: CompletionKeywords.afterChangeWhere + returning)
+                readCondition(.where, block, followers: changeClauses(block, CompletionKeywords.afterChangeWhere + returning))
             case "ORDER":
-                readOrderBy(block, followers: ["LIMIT"] + returning)
+                readOrderBy(block, followers: changeClauses(block, ["LIMIT"] + returning))
             case "LIMIT":
-                readLimit(followers: returning)
+                readLimit(followers: changeClauses(block, returning))
             case "RETURNING":
                 readReturning(block)
             case "SET":
                 next()
-                readAssignments(block, followers: CompletionKeywords.afterAssignment)
+                readAssignments(block, followers: changeClauses(block, CompletionKeywords.afterAssignment))
             default:
                 if word == ";" || startsStatement { return }
                 if startsJoin {
@@ -199,7 +210,7 @@ extension SyntaxReader {
                 } else if word == ")" {
                     next()
                 } else {
-                    readUnknown(block, followers: CompletionKeywords.afterAssignment)
+                    readUnknown(block, followers: changeClauses(block, CompletionKeywords.afterAssignment))
                 }
             }
         }
@@ -210,45 +221,55 @@ extension SyntaxReader {
     mutating func readDelete(_ block: Int) {
         blocks[block].verb = .delete
         next()
-        offer(.keywords, CompletionKeywords.deletePrefixes)
+        offer(.table(.source), CompletionKeywords.deletePrefixes)
         while CompletionKeywords.insertModifierWords.contains(word) {
             next()
-            offer(.keywords, ["FROM"])
+            offer(.table(.source), ["FROM"])
         }
-        var list = SourceList(followers: CompletionKeywords.afterDeleteSource)
-        list.role = .target
         // `DELETE a, b.* FROM …`: names of the sources that follow.
         if word != "FROM", isName {
-            readDeleteTargets(followers: ["FROM"])
-            list.role = .from
+            multiTableDeletes.insert(block)
+            readDeleteTargets(.source, followers: ["FROM"])
+            guard accept("FROM") else { return }
+            readSources(block, SourceList(followers: CompletionKeywords.joinPhrases + ["WHERE"]))
+        } else {
+            guard accept("FROM") else { return }
+            if namesDeleteTargets { readDeleteUsing(block) } else { readDeleteTable(block) }
         }
-        guard accept("FROM") else { return }
-        // `DELETE FROM a, b USING …`: likewise.
-        if usesUsing {
-            readDeleteTargets(followers: ["USING"])
-            accept("USING")
-            list.role = .from
-        }
-        if list.role == .from { list.followers = CompletionKeywords.joinPhrases + list.followers.filter { $0 != "USING" } }
-        readSources(block, list)
         readChangeClauses(block)
     }
 
-    private mutating func readDeleteTargets(followers: [String]) {
+    /// `DELETE FROM t [AS x] [PARTITION (p)]`.
+    private mutating func readDeleteTable(_ block: Int) {
+        var list = SourceList(followers: CompletionKeywords.afterDeleteSource)
+        list.role = .target
+        list.isDeletedFrom = true
+        readSources(block, list)
+    }
+
+    /// `DELETE FROM a, b.* USING …`: names of the sources that follow.
+    private mutating func readDeleteUsing(_ block: Int) {
+        multiTableDeletes.insert(block)
+        readDeleteTargets(.target, followers: ["USING"])
+        guard accept("USING") else { return }
+        readSources(block, SourceList(followers: CompletionKeywords.joinPhrases + ["WHERE"]))
+    }
+
+    private mutating func readDeleteTargets(_ role: CompletionPosition.TableRole, followers: [String]) {
         repeat {
-            offer(.table(.target))
+            offer(.table(role))
             guard isName else { return }
-            _ = readPath(of: .table(.target))
+            _ = readPath(of: .table(role))
             accept("*")
             offer(.keywords, followers)
         } while accept(",")
     }
 
-    /// USING follows the targets here, as in `DELETE FROM a, b.* USING …`.
-    private var usesUsing: Bool {
+    /// Several targets follow, or one before USING, as in `DELETE FROM a, b.* USING …`.
+    private var namesDeleteTargets: Bool {
         var position = index
-        while source.isName(at: position) || [",", ".", "*"].contains(source.word(at: position)) { position += 1 }
-        return source.word(at: position) == "USING"
+        while source.isName(at: position) || source.word(at: position) == "." { position += 1 }
+        return position > index && [",", "*", "USING"].contains(source.word(at: position))
     }
 
     // MARK: LOAD DATA
@@ -257,28 +278,35 @@ extension SyntaxReader {
         next()
         offer(.keywords, ["DATA", "XML"])
         next()
-        offer(.keywords, CompletionKeywords.loadClauses.texts)
-        while !atEnd, word != ";" {
-            if word == "(" {
-                blocks[block].insertColumns = readNames { (names: [String]) -> CompletionPosition.Slot in .column(.insertColumn, listed: names) }
-                offer(.keywords, ["SET"])
-                continue
-            }
-            switch acceptPhrase(CompletionKeywords.loadClauses) {
-            case "INTO TABLE":
-                readTable(block, role: .target)
-                offer(.keywords, CompletionKeywords.loadClauses.texts)
-            case "SET":
-                readAssignments(block, followers: [])
-                return
-            case "CHARACTER SET":
-                readCharacterSet()
-            case nil:
-                skipAnything()
-                offer(.keywords, CompletionKeywords.loadClauses.texts)
-            default:
-                offer(.nothing)
-            }
+        offer(.keywords, CompletionKeywords.loadPrefixes.texts)
+        if let prefix = acceptPhrase(CompletionKeywords.loadPrefixes), prefix != "INFILE" {
+            offer(.keywords, prefix == "LOCAL" ? ["INFILE"] : ["LOCAL", "INFILE"])
+            if prefix != "LOCAL", accept("LOCAL") { offer(.keywords, ["INFILE"]) }
+            accept("INFILE")
         }
+        offer(.nothing)
+        if source.isString(at: index) { next() }
+        offer(.keywords, ["INTO TABLE", "REPLACE", "IGNORE"])
+        if accept("REPLACE") || accept("IGNORE") { offer(.keywords, ["INTO TABLE"]) }
+        guard acceptPhrase(CompletionKeywords.intoTable) != nil, readTable(block, role: .target) != nil else { return }
+        let rest: [String] = ["IGNORE 1 LINES", "SET"]
+        offer(.keywords, ["PARTITION"] + CompletionKeywords.rowFormatOptions.texts.filter { $0.hasPrefix("CHAR") } + CompletionKeywords.rowFormatStarts + rest)
+        if accept("PARTITION") {
+            offer(.nothing)
+            skipParentheses()
+        }
+        readRowFormat(followers: rest)
+        if accept("IGNORE") {
+            offer(.nothing)
+            next()
+            offer(.keywords, ["LINES", "ROWS"])
+            next()
+            offer(.keywords, ["SET"])
+        }
+        if word == "(" {
+            blocks[block].insertColumns = readNames { (names: [String]) -> CompletionPosition.Slot in .column(.insertColumn, listed: names) }
+            offer(.keywords, ["SET"])
+        }
+        if accept("SET") { readAssignments(block, followers: []) }
     }
 }

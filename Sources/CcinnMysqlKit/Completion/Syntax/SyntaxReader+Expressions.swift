@@ -21,6 +21,9 @@ struct ExpressionContext {
     var itemColumns: [[String]?] = []
     /// The expression is an item of the list in `SyntaxReader.listed`.
     var isListItem = false
+    /// No condition may stand here, only a sum (`POSITION(|`), or not even that (`MEMBER OF (|`).
+    var isSum = false
+    var isSimple = false
     /// Sorts the rows of a set operation, whose names are those of its first branch.
     var sortsSetOperation = false
 
@@ -58,7 +61,32 @@ struct ExpressionState {
         var sideOperands: Int
     }
 
+    /// What the grammar still lets follow the operand read last: MySQL's `bit_expr`, `predicate`, `bool_pri` and `expr`.
+    enum Reach {
+        /// Any operator.
+        case operand
+        /// The other side of REGEXP: arithmetic, then as after a predicate.
+        case sum
+        /// The other side of LIKE: ESCAPE and COLLATE, then as after a predicate.
+        case pattern
+        /// `a IN (1) |`: comparisons, IS, AND, OR.
+        case predicate
+        /// `a IS TRUE |`: AND, OR.
+        case test
+        /// `SET a = DEFAULT |`: no operator.
+        case nothing
+        /// `INTERVAL 1 DAY |` at the start: `+` alone.
+        case interval
+        /// `a + INTERVAL 1 DAY |`: no COLLATE.
+        case dateSum
+    }
+
     var expectsOperand = true
+    /// What the next operand can be followed by, and what the last one can.
+    var ceiling = Reach.operand
+    var reach = Reach.operand
+    /// A whole expression may start (`NOT a`), not just the other side of an operator.
+    var expectsExpression = true
     /// No operand or operator has been read.
     var isAtStart = true
     var startsItem: Bool
@@ -88,6 +116,8 @@ struct ExpressionState {
     var betweenColumn: [String]?
     /// `INTERVAL 1 |`: a unit follows.
     var awaitsUnit = false
+    /// The interval stands at the start, where only `+` can follow it.
+    var intervalLeads = false
     var cases: [OpenCase] = []
     var summary = ExpressionSummary()
 
@@ -102,6 +132,8 @@ struct ExpressionState {
     mutating func finishOperand(column path: [String]? = nil, row columns: [[String]?] = [], subquery block: Int? = nil, call name: String? = nil,
                                 isString: Bool = false) {
         expectsOperand = false
+        expectsExpression = false
+        reach = ceiling
         isAtStart = false
         startsItem = false
         summary.isEmpty = false
@@ -123,6 +155,8 @@ struct ExpressionState {
         row = []
         summary.column = nil
         expectsOperand = true
+        expectsExpression = false
+        if isComparison { ceiling = .operand }
         isAtStart = false
         startsItem = false
         comparedWith = path
@@ -140,6 +174,8 @@ struct ExpressionState {
     /// AND, OR, WHEN, …: the next predicate starts.
     mutating func expectPredicate(startsItem starts: Bool = true) {
         expectOperand()
+        expectsExpression = true
+        ceiling = .operand
         isCompared = false
         sideOperands = 0
         startsItem = starts
@@ -147,8 +183,19 @@ struct ExpressionState {
         awaitsBetweenAnd = false
     }
 
+    /// What has been read is a finished predicate or test: it is the one operand of what follows, and no column.
+    mutating func finishPredicate(_ reach: Reach) {
+        self.reach = reach
+        isCompared = true
+        column = nil
+        row = []
+        summary.column = nil
+        sideOperands = 2
+    }
+
     /// A sign, `!`, a placeholder's colon: the operand to come is no plain column.
     mutating func prefixOperand() {
+        expectsExpression = false
         isAtStart = false
         startsItem = false
         sideOperands += 1
@@ -227,6 +274,8 @@ extension SyntaxReader {
         var keywords: [String] = state.isAtStart ? context.openers : []
         if state.cases.last?.part == .value, state.sideOperands == 0 { keywords.append("WHEN") }
         if state.isAtStart, context.call == nil, context.clause == .set || context.clause == .values { keywords.append("DEFAULT") }
+        // Columns only.
+        if context.call == "MATCH" || context.call == "VALUES" { return [] }
         if state.startsItem, state.isCondition(in: context) {
             keywords += CompletionKeywords.predicateStarters
         } else if state.isCompared, state.sideOperands == 0, !state.awaitsUnit {
@@ -235,12 +284,14 @@ extension SyntaxReader {
         } else {
             keywords += CompletionKeywords.valueStarters
         }
-        return keywords
+        return state.expectsExpression && !context.isSum ? keywords : keywords.filter { !$0.hasPrefix("NOT") }
     }
 
     private func continuationKeywords(_ state: ExpressionState, _ context: ExpressionContext) -> [String] {
         if state.awaitsUnit { return CompletionKeywords.intervalUnits }
         if state.awaitsBetweenAnd { return ["AND"] }
+        if state.reach == .interval { return [] }
+        if state.reach == .nothing || context.call == "MATCH" || context.call == "VALUES" { return state.cases.isEmpty ? context.followers : [] }
         if state.summary.star != nil { return context.followers.filter { $0 != "AS" } }
         let followers: [String]
         switch state.cases.last?.part {
@@ -250,23 +301,24 @@ extension SyntaxReader {
         case .otherwise: followers = ["END"]
         case nil: followers = context.followers
         }
+        // What these need comes before anything else.
+        if state.call == "MATCH" { return ["AGAINST"] }
+        if let call = state.call, CompletionKeywords.windowFunctions.contains(call) { return ["OVER"] }
+        if context.isSum { return followers + (context.isSimple ? ["COLLATE"] : CompletionKeywords.otherOperators(.sum)) }
         var keywords: [String] = []
-        if let call = state.call {
-            if call == "MATCH" { keywords.append("AGAINST") }
-            if CompletionKeywords.windowFunctions.contains(call) { keywords.append("OVER") }
-        }
+        let comparisons = CompletionKeywords.comparisons(state.reach)
+        let logical: [String] = CompletionKeywords.logicalOperators
         if !state.isCondition(in: context) {
-            keywords += followers + CompletionKeywords.comparisons + CompletionKeywords.logicalOperators
+            keywords += followers + comparisons + logical
         } else if !state.isCompared {
-            keywords += CompletionKeywords.comparisons + CompletionKeywords.logicalOperators + followers
+            keywords += comparisons + logical + followers
         } else if state.cases.isEmpty {
-            keywords += CompletionKeywords.logicalOperators + followers + CompletionKeywords.comparisons
+            keywords += logical + followers + comparisons
         } else {
-            keywords += followers + CompletionKeywords.logicalOperators + CompletionKeywords.comparisons
+            keywords += followers + logical + comparisons
         }
-        keywords += CompletionKeywords.otherOperators
+        keywords += CompletionKeywords.otherOperators(state.reach)
         if let call = state.call, CompletionKeywords.aggregates.contains(call) { keywords.append("OVER") }
-        if state.isCompared { keywords.append("ESCAPE") }
         return keywords
     }
 
@@ -338,10 +390,12 @@ extension SyntaxReader {
             state.isCompared = true
             return true
         case "ANY", "SOME", "ALL":
-            guard state.isCompared, word(after: 1) == "(" else { break }
+            guard state.allowsQuantifier, word(after: 1) == "(" || source.isLast(index) else { break }
             next()
+            offer(.nothing)
             readQueryParentheses(context)
             state.finishOperand()
+            state.finishPredicate(.predicate)
             return true
         default:
             break
@@ -358,27 +412,48 @@ extension SyntaxReader {
         case "NOT":
             state.isAtStart = false
         case "INTERVAL":
+            state.intervalLeads = state.sideOperands == 0
             state.expectOperand()
             state.awaitsUnit = true
         case "AND", "OR", "XOR":
             state.expectPredicate()
         default:
-            let isQuantifier = state.isCompared && word(after: 1) == "("
+            let isQuantifier = state.allowsQuantifier && (word(after: 1) == "(" || source.isLast(index))
             guard CompletionKeywords.operandPrefixes.contains(current), !isQuantifier else { return false }
             state.isAtStart = false
+            if current == "BINARY" {
+                state.startsItem = false
+                state.expectsExpression = false
+            }
         }
         next()
         return true
     }
 
     private mutating func readNameOrWord(_ current: String, _ state: inout ExpressionState, _ context: ExpressionContext) -> Bool {
-        if current == "ROW", word(after: 1) == "(" {
+        guard word(after: 1) == "(" else { return readPlainName(current, &state, context) }
+        if current == "ROW" {
             next()
             readGroup(&state, context)
             return true
         }
-        if word(after: 1) == "(", source.isName(at: index) || CompletionKeywords.callableReserved.contains(current) {
-            readCall(source.name(at: index), &state, context)
+        guard source.isName(at: index) || CompletionKeywords.callableReserved.contains(current) else {
+            return readPlainName(current, &state, context)
+        }
+        readCall(source.name(at: index), &state, context)
+        return true
+    }
+
+    /// A name, a literal, or a word no operand starts with.
+    private mutating func readPlainName(_ current: String, _ state: inout ExpressionState, _ context: ExpressionContext) -> Bool {
+        // A function whose parentheses, or a literal whose string, are still to be written.
+        let needsMore = CompletionKeywords.callableReserved.contains(current) && !CompletionKeywords.literalWords.contains(current)
+            || CompletionKeywords.windowFunctions.contains(current) && SQLKeywords.reserved.contains(current)
+            || CompletionKeywords.characterSetIntroducers.contains(current)
+        if source.isLast(index), needsMore {
+            next()
+            offer(.nothing)
+            state.finishOperand()
             return true
         }
         if source.isName(at: index) {
@@ -391,7 +466,9 @@ extension SyntaxReader {
         }
         if CompletionKeywords.literalWords.contains(current) {
             next()
+            let isWhole = state.isAtStart && current == "DEFAULT"
             state.finishOperand()
+            if isWhole { state.reach = .nothing }
             return true
         }
         // `WHERE | IN (SELECT …)`: the operand is still to be written.
@@ -468,6 +545,9 @@ extension SyntaxReader {
             state.expectPredicate()
         case "?", "}":
             break
+        case "->", "->>":
+            state.expectOperand()
+            if readJSONPath() { state.finishOperand() }
         default:
             state.expectOperand()
         }
@@ -479,6 +559,7 @@ extension SyntaxReader {
             state.awaitsUnit = false
             if CompletionKeywords.intervalUnitWords.contains(current) {
                 next()
+                state.reach = state.intervalLeads ? .interval : .dateSum
                 return true
             }
         }
@@ -502,8 +583,22 @@ extension SyntaxReader {
             readOver(&state, context)
             return true
         case "AGAINST" where state.call == "MATCH":
+            if source.isLast(index) {
+                next()
+                offer(.nothing)
+                return true
+            }
             readCall("AGAINST", &state, context)
             state.isCompared = true
+            return true
+        case "MEMBER" where word(after: 1) == "OF" || source.isLast(index):
+            next()
+            offer(.keywords, ["OF"])
+            accept("OF")
+            offer(.nothing)
+            readMemberArray(context)
+            state.finishOperand()
+            state.finishPredicate(.predicate)
             return true
         case "WITHIN" where state.call != nil && word(after: 1) == "GROUP":
             next()
@@ -528,14 +623,15 @@ extension SyntaxReader {
         case "IS":
             next()
             offer(.keywords, CompletionKeywords.afterIs.texts)
-            _ = acceptPhrase(CompletionKeywords.afterIs)
-            state.isCompared = true
+            let test = acceptPhrase(CompletionKeywords.afterIs)
+            state.finishPredicate(test?.hasSuffix("NULL") == true ? .predicate : .test)
         case "NOT":
             next()
             offer(.keywords, CompletionKeywords.afterNot)
         case "LIKE", "REGEXP", "RLIKE":
             next()
             state.expectOperand(comparedWith: state.column, isComparison: true)
+            state.ceiling = current == "LIKE" ? .pattern : .sum
         case "BETWEEN":
             next()
             state.betweenColumn = state.column
@@ -544,19 +640,16 @@ extension SyntaxReader {
         case "DIV", "MOD":
             next()
             state.expectOperand()
-        case "ESCAPE" where state.isCompared:
+        case "ESCAPE" where state.reach == .pattern:
             next()
             state.expectOperand()
+            state.ceiling = .predicate
         case "SOUNDS" where word(after: 1) == "LIKE" || source.isLast(index):
             next()
             offer(.keywords, ["LIKE"])
             accept("LIKE")
             state.expectOperand(comparedWith: state.column, isComparison: true)
-        case "MEMBER" where word(after: 1) == "OF" || source.isLast(index):
-            next()
-            offer(.keywords, ["OF"])
-            accept("OF")
-            state.expectOperand()
+            state.ceiling = .sum
         case "COLLATE":
             next()
             readCollation()
@@ -614,8 +707,17 @@ extension SyntaxReader {
         }
         readValues(of: state, context)
         state.finishOperand()
-        state.isCompared = true
+        state.finishPredicate(.predicate)
         return true
+    }
+
+    /// `MEMBER OF (array)`: no list and no query.
+    private mutating func readMemberArray(_ context: ExpressionContext) {
+        var array = ExpressionContext(clause: context.clause, block: context.block)
+        array.startsItem = false
+        array.isSum = true
+        array.isSimple = true
+        readParentheses { (reader: inout SyntaxReader) -> Void in _ = reader.readExpression(array) }
     }
 
     /// The parentheses of IN: a query, or values of the column tested, or rows of those of the row tested.
@@ -658,6 +760,8 @@ extension SyntaxReader {
         state.finishOperand(column: isRow ? nil : content.columns.first ?? nil, row: isRow ? content.columns : [], subquery: content.subquery)
         // `(a = 1) |`: the predicate is complete already.
         if content.isPredicate { state.isCompared = true }
+        // INTERVAL(1, 2) is the function.
+        if isRow { state.awaitsUnit = false }
     }
 
     /// `( SELECT … )` where only a query can stand.

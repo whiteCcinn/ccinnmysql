@@ -43,6 +43,9 @@ enum CompletionKeywords {
     /// Reserved words between operands.
     static let operatorWords: Set<String> = words("BETWEEN COLLATE DIV IN IS LIKE MOD REGEXP RLIKE")
 
+    /// Character set introducers.
+    static let characterSetIntroducers: Set<String> = Set(characterSets.map { "_" + $0.uppercased() })
+
     /// Words that make one literal with the string after them (`DATE '2024-01-01'`); so do character set introducers
     /// (`_utf8mb4'x'`).
     static let literalPrefixes: Set<String> = words("DATE N TIME TIMESTAMP")
@@ -116,8 +119,7 @@ enum CompletionKeywords {
 
     /// Types of `CAST(… AS |`.
     static let castTypes: [String] = list("""
-    SIGNED, UNSIGNED, CHAR, DECIMAL, DATE, DATETIME, JSON, TIME, DOUBLE, FLOAT, BINARY, YEAR, REAL, NCHAR, INT, VARCHAR, POINT, \
-    LINESTRING, POLYGON
+    SIGNED, UNSIGNED, CHAR, DECIMAL, DATE, DATETIME, JSON, TIME, DOUBLE, FLOAT, BINARY, YEAR, REAL, NCHAR, POINT, LINESTRING, POLYGON
     """)
 
     /// The storage engines of the servers supported, as they print them.
@@ -154,15 +156,35 @@ enum CompletionKeywords {
     """)
     /// The other side of a comparison starts.
     static let comparandStarters: [String] = list("""
-    NULL, TRUE, FALSE, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIME, CASE, INTERVAL, NOT, BINARY, CURRENT_USER
+    NULL, TRUE, FALSE, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIME, CASE, INTERVAL, EXISTS, BINARY, CURRENT_USER
     """)
     static let quantifiers: [String] = list("ANY, ALL, SOME")
-    static let comparisons: [String] = list("""
+    private static let comparisons: [String] = list("""
     IN, LIKE, IS NULL, IS NOT NULL, BETWEEN, NOT IN, NOT LIKE, NOT BETWEEN, REGEXP, NOT REGEXP, RLIKE, IS TRUE, IS FALSE, IS NOT TRUE, \
     IS NOT FALSE
     """)
+    private static let tests: [String] = comparisons.filter { $0.hasPrefix("IS ") }
     static let logicalOperators: [String] = list("AND, OR, XOR")
-    static let otherOperators: [String] = list("DIV, MOD, COLLATE, SOUNDS LIKE, MEMBER OF")
+
+    /// The comparisons and tests that may follow.
+    static func comparisons(_ reach: ExpressionState.Reach) -> [String] {
+        switch reach {
+        case .operand, .dateSum: comparisons
+        case .sum, .pattern, .predicate: tests
+        case .test, .nothing, .interval: []
+        }
+    }
+
+    /// The other operators that may.
+    static func otherOperators(_ reach: ExpressionState.Reach) -> [String] {
+        switch reach {
+        case .operand: ["DIV", "MOD", "COLLATE", "SOUNDS LIKE", "MEMBER OF"]
+        case .dateSum: ["DIV", "MOD", "SOUNDS LIKE", "MEMBER OF"]
+        case .sum: ["DIV", "MOD", "COLLATE"]
+        case .pattern: ["ESCAPE", "COLLATE"]
+        case .predicate, .test, .nothing, .interval: []
+        }
+    }
     static let afterNot: [String] = list("IN, LIKE, BETWEEN, REGEXP, RLIKE")
     static let afterIs = KeywordPhrases("NULL, NOT NULL, TRUE, FALSE, UNKNOWN, NOT TRUE, NOT FALSE, NOT UNKNOWN")
     static let sortDirections: [String] = list("ASC, DESC")
@@ -174,20 +196,27 @@ enum CompletionKeywords {
     ]
     /// Offered first after an argument.
     static let callFollowers: [String: [String]] = [
-        "CAST": ["AS"], "CONVERT": ["USING"], "EXTRACT": ["FROM"], "TRIM": ["FROM"], "SUBSTRING": ["FROM", "FOR"],
-        "SUBSTR": ["FROM", "FOR"], "POSITION": ["IN"], "OVERLAY": ["PLACING", "FROM", "FOR"], "CHAR": ["USING"],
-        "GROUP_CONCAT": ["ORDER BY", "SEPARATOR", "LIMIT"], "JSON_ARRAYAGG": ["ORDER BY"], "JSON_VALUE": ["RETURNING"],
+        "CAST": ["AS"], "CONVERT": ["USING"], "EXTRACT": ["FROM"], "TRIM": ["FROM"], "SUBSTRING": ["FROM"],
+        "SUBSTR": ["FROM"], "POSITION": ["IN"], "CHAR": ["USING"],
+        "GROUP_CONCAT": ["ORDER BY", "SEPARATOR", "LIMIT"], "JSON_ARRAYAGG": ["ORDER BY"],
         "WEIGHT_STRING": ["AS"], "AGAINST": ["IN BOOLEAN MODE", "IN NATURAL LANGUAGE MODE", "WITH QUERY EXPANSION"],
     ]
     static let matchModes = KeywordPhrases("""
     IN BOOLEAN MODE, IN NATURAL LANGUAGE MODE, IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION, WITH QUERY EXPANSION
     """)
 
+    /// Functions that take no arguments.
+    static let callsWithoutArguments: Set<String> = words("CUME_DIST DENSE_RANK PERCENT_RANK RANK ROW_NUMBER")
+    /// Functions whose first argument is no condition.
+    static let callsOfSums: Set<String> = words("AGAINST JSON_VALUE POSITION")
+    /// Functions whose second argument is an interval.
+    static let callsWithInterval: Set<String> = words("DATE_ADD DATE_SUB")
+    /// After the path of JSON_VALUE and of a column of JSON_TABLE.
+    static let jsonReplies = KeywordPhrases("DEFAULT, NULL ON EMPTY, ERROR ON EMPTY, NULL ON ERROR, ERROR ON ERROR")
+    static let jsonOccasions = KeywordPhrases("ON EMPTY, ON ERROR")
+
     static let windowClauses: [String] = list("PARTITION BY, ORDER BY, ROWS BETWEEN, RANGE BETWEEN, ROWS, RANGE, GROUPS")
-    static let windowFrames = KeywordPhrases("""
-    BETWEEN, UNBOUNDED PRECEDING, UNBOUNDED FOLLOWING, CURRENT ROW, PRECEDING, FOLLOWING, AND, \
-    EXCLUDE CURRENT ROW, EXCLUDE GROUP, EXCLUDE TIES, EXCLUDE NO OTHERS
-    """)
+    static let windowFrames = KeywordPhrases("UNBOUNDED PRECEDING, UNBOUNDED FOLLOWING, CURRENT ROW")
     static let windowFrameStarts: [String] = list("BETWEEN, UNBOUNDED PRECEDING, CURRENT ROW")
     static let windowFrameBounds: [String] = list("UNBOUNDED PRECEDING, CURRENT ROW, UNBOUNDED FOLLOWING")
 
@@ -198,7 +227,9 @@ enum CompletionKeywords {
 
     static let setOperations: [String] = list("UNION ALL, UNION, EXCEPT, INTERSECT")
     static let afterSetOperator: [String] = list("ALL, SELECT, DISTINCT, VALUES, TABLE")
+    static let afterSetQuantifier: [String] = list("SELECT, VALUES, TABLE")
     static let locking: [String] = list("FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE")
+    static let rowLocks: [String] = list("FOR UPDATE, FOR SHARE")
     static let joins = KeywordPhrases("""
     JOIN, LEFT JOIN, INNER JOIN, RIGHT JOIN, CROSS JOIN, LEFT OUTER JOIN, RIGHT OUTER JOIN, NATURAL JOIN, NATURAL LEFT JOIN, \
     NATURAL LEFT OUTER JOIN, NATURAL RIGHT JOIN, NATURAL RIGHT OUTER JOIN, NATURAL INNER JOIN, STRAIGHT_JOIN
@@ -210,25 +241,36 @@ enum CompletionKeywords {
     static let intoTargets: [String] = list("OUTFILE, DUMPFILE")
     static let shareLock = KeywordPhrases("LOCK IN SHARE MODE")
     static let forLocks = KeywordPhrases("UPDATE, SHARE")
-    static let lockOptions = KeywordPhrases("OF, NOWAIT, SKIP LOCKED")
+    static let lockOptions = KeywordPhrases("NOWAIT, SKIP LOCKED")
+    static let rowFormatOptions = KeywordPhrases("""
+    CHARACTER SET, FIELDS TERMINATED BY, FIELDS ENCLOSED BY, FIELDS OPTIONALLY ENCLOSED BY, FIELDS ESCAPED BY, COLUMNS TERMINATED BY, \
+    COLUMNS ENCLOSED BY, COLUMNS OPTIONALLY ENCLOSED BY, COLUMNS ESCAPED BY, LINES TERMINATED BY, LINES STARTING BY, TERMINATED BY, \
+    ENCLOSED BY, OPTIONALLY ENCLOSED BY, ESCAPED BY, STARTING BY
+    """)
 
-    private static let queryEnd: [String] = setOperations + list("INTO OUTFILE") + locking
+    private static let sortedEnd: [String] = locking + list("INTO OUTFILE")
+    private static let queryEnd: [String] = setOperations + sortedEnd
+    /// What a query can have only where it is the whole statement.
+    static let statementOnly: Set<String> = Set(list("INTO, INTO OUTFILE"))
     static let afterOutput: [String] = list("FROM, AS, INTO, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT") + setOperations
     static let afterSource: [String] = list("WHERE") + joinPhrases + list("GROUP BY, ORDER BY, LIMIT, HAVING, WINDOW") + queryEnd
     static let afterWhere: [String] = list("GROUP BY, ORDER BY, LIMIT, HAVING, WINDOW") + queryEnd
     static let afterGroupBy: [String] = list("HAVING, ORDER BY, LIMIT, WITH ROLLUP, WINDOW") + queryEnd
     static let afterHaving: [String] = list("ORDER BY, LIMIT, WINDOW") + queryEnd
     static let afterWindow: [String] = list("ORDER BY, LIMIT") + queryEnd
-    static let afterOrderBy: [String] = list("LIMIT") + queryEnd
-    static let afterLimit: [String] = list("OFFSET") + queryEnd
-    static let afterOffset: [String] = queryEnd
+    static let afterOrderBy: [String] = list("LIMIT") + sortedEnd
+    static let afterLimit: [String] = list("OFFSET") + sortedEnd
+    static let afterOffset: [String] = sortedEnd
     /// After a query that is an operand of a set operation, or the whole of one.
     static let afterQuery: [String] = setOperations + list("ORDER BY, LIMIT")
-    static let afterCommonTables: [String] = list("SELECT, UPDATE, DELETE FROM, INSERT INTO, VALUES, TABLE")
+    static let afterCommonTables: [String] = list("SELECT, UPDATE, DELETE FROM, VALUES, TABLE")
+    /// After INTO, where the FROM clause is still to come.
+    static let afterInto: [String] = list("FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT") + locking
 
     // MARK: Changes
 
     static let insertPrefixes: [String] = list("INTO, IGNORE INTO, IGNORE, LOW_PRIORITY, HIGH_PRIORITY, DELAYED")
+    static let replacePrefixes: [String] = list("INTO, LOW_PRIORITY, DELAYED")
     static let insertModifierWords: Set<String> = words("DELAYED HIGH_PRIORITY IGNORE LOW_PRIORITY QUICK")
     static let afterInsertTarget: [String] = list("VALUES, SELECT, SET, WITH, TABLE, PARTITION")
     static let afterInsertColumns: [String] = list("VALUES, SELECT, WITH, TABLE")
@@ -241,11 +283,9 @@ enum CompletionKeywords {
     static let deletePrefixes: [String] = list("FROM, LOW_PRIORITY, QUICK, IGNORE")
     static let afterDeleteSource: [String] = list("WHERE, USING, ORDER BY, LIMIT, RETURNING")
     static let afterChangeWhere: [String] = list("ORDER BY, LIMIT")
-    static let loadClauses = KeywordPhrases("""
-    LOW_PRIORITY, CONCURRENT, LOCAL, INFILE, REPLACE, IGNORE, INTO TABLE, PARTITION, CHARACTER SET, FIELDS TERMINATED BY, \
-    FIELDS ENCLOSED BY, FIELDS OPTIONALLY ENCLOSED BY, FIELDS ESCAPED BY, COLUMNS TERMINATED BY, TERMINATED BY, ENCLOSED BY, \
-    OPTIONALLY ENCLOSED BY, ESCAPED BY, LINES TERMINATED BY, LINES STARTING BY, STARTING BY, IGNORE 1 LINES, LINES, ROWS, SET
-    """)
+    static let loadPrefixes = KeywordPhrases("INFILE, LOCAL, LOW_PRIORITY, CONCURRENT")
+    static let intoTable = KeywordPhrases("INTO TABLE")
+    static let rowFormatStarts: [String] = rowFormatOptions.texts.filter { $0.hasPrefix("FIELDS") || $0.hasPrefix("LINES") }
 
     // MARK: Statements
 

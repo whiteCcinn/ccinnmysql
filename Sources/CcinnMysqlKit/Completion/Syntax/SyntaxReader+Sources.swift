@@ -9,11 +9,25 @@ struct SourceList {
     var openers: [String] = []
     /// The list stands in parentheses: `(a JOIN b)`.
     var isParenthesized = false
+    /// `DELETE FROM t |`: no index hints, and partitions come after the alias.
+    var isDeletedFrom = false
+    /// What the joins read so far still need, innermost last.
+    fileprivate var conditions: [JoinNeed] = []
+
+    /// After LEFT JOIN nothing but its condition, or another join inside it, can follow.
+    fileprivate var lacksCondition: Bool { conditions.contains(.condition) }
+}
+
+private enum JoinNeed {
+    /// `LEFT JOIN b |`: ON or USING has to follow.
+    case condition
+    /// `JOIN b |`: it may.
+    case mayHaveCondition
 }
 
 /// How a source is introduced.
 private enum Introduction {
-    case first, comma, join(needsCondition: Bool)
+    case first, comma, join
 
     var isJoin: Bool {
         if case .join = self { return true }
@@ -35,14 +49,18 @@ extension SyntaxReader {
 
     /// What follows the first source: joins with their conditions, and more sources after commas.
     mutating func readJoins(_ block: Int, _ list: SourceList) {
+        var list = list
         while true {
             if accept(",") {
+                list.conditions = []
                 readSource(block, list, .comma)
             } else if startsJoin {
-                readJoin(block, list)
+                readJoin(block, &list)
             } else if word == "ON", word(after: 1) != "DUPLICATE" {
+                _ = list.conditions.popLast()
                 readJoinCondition(block, list)
             } else if word == "USING" {
+                _ = list.conditions.popLast()
                 readJoinColumns(list)
             } else {
                 return
@@ -50,16 +68,22 @@ extension SyntaxReader {
         }
     }
 
-    private mutating func readJoin(_ block: Int, _ list: SourceList) {
+    private mutating func readJoin(_ block: Int, _ list: inout SourceList) {
         guard let phrase = acceptPhrase(CompletionKeywords.joins) else { return }
-        readSource(block, list, .join(needsCondition: !phrase.hasPrefix("NATURAL") && phrase != "CROSS JOIN"))
+        if phrase.hasPrefix("LEFT") || phrase.hasPrefix("RIGHT") {
+            list.conditions.append(.condition)
+        } else if !phrase.hasPrefix("NATURAL"), phrase != "CROSS JOIN" {
+            list.conditions.append(.mayHaveCondition)
+        }
+        readSource(block, list, .join)
     }
 
     private mutating func readJoinCondition(_ block: Int, _ list: SourceList) {
         next()
         var context = ExpressionContext(clause: .on, block: block)
         context.isJoinCondition = true
-        context.followers = CompletionKeywords.joinPhrases + list.followers.filter { !CompletionKeywords.joinPhrases.contains($0) }
+        let joins = CompletionKeywords.joinPhrases
+        context.followers = list.lacksCondition ? ["ON", "USING"] + joins : joins + list.followers.filter { !joins.contains($0) }
         readExpression(context)
     }
 
@@ -67,7 +91,7 @@ extension SyntaxReader {
         next()
         offer(.nothing)
         _ = readNames { (names: [String]) -> CompletionPosition.Slot in .column(.using, listed: names) }
-        offer(.keywords, list.followers)
+        offer(.keywords, afterSource(list))
     }
 
     // MARK: One source
@@ -92,7 +116,7 @@ extension SyntaxReader {
             readDerived(block, list, introduction, nesting: .lateral, from: start)
         case "DUAL":
             next()
-            offer(.keywords, list.followers)
+            offer(.keywords, list.followers.filter { !CompletionKeywords.joinPhrases.contains($0) })
         default:
             if isName { readTableOrFunction(block, list, introduction, role: role) }
         }
@@ -104,6 +128,8 @@ extension SyntaxReader {
         let path = readPath(of: .table(role))
         guard path.isComplete else { return }
         var kind = SQLOutline.Source.Kind.table(path: path.parts)
+        // Reserved for the function.
+        if path.parts.count == 1, path.parts.first?.uppercased() == "JSON_TABLE" { offer(.nothing) }
         if word == "(", let name = path.parts.last {
             kind = .function(name: name, columns: readTableFunction(named: name, block))
         }
@@ -134,14 +160,15 @@ extension SyntaxReader {
             blocks[block].sources.removeLast()
             append(last.kind, to: block, list, introduction, path: nil, from: start)
         } else {
-            offer(.keywords, afterSource(list, introduction))
+            offer(.keywords, afterSource(list))
         }
     }
 
     private mutating func readGroupedSources(_ block: Int, _ list: SourceList, _ introduction: Introduction) {
         var inner = list
         inner.role = introduction.isJoin ? .join : .from
-        inner.followers = []
+        inner.followers = CompletionKeywords.joinPhrases
+        inner.conditions = []
         inner.openers = CompletionKeywords.queryStarters
         inner.isParenthesized = true
         readSource(block, inner, introduction.isJoin ? introduction : .first)
@@ -180,16 +207,19 @@ extension SyntaxReader {
         var added = SQLOutline.Source(kind: kind, alias: nil, columnAliases: nil, range: range(from: start), isJoined: introduction.isJoin)
         let position = blocks[block].sources.count
         blocks[block].sources.append(added)
+        var parts = SourceParts()
         while true {
-            offerAfterSource(added, list, introduction, path: path)
+            offerAfterSource(added, list, path: path, parts)
             if word == "PARTITION", word(after: 1) == "(" || index + 1 >= source.count {
                 next()
                 offer(.nothing)
                 skipParentheses()
+                parts.hasPartitions = true
             } else if word == "FOR", word(after: 1) == "SYSTEM_TIME" {
                 readSystemTime(block)
             } else if startsIndexHint {
                 readIndexHint(path: path ?? [])
+                parts.hasHints = true
             } else if added.alias == nil, readAlias(of: &added, path: path) {
                 added.range = range(from: start)
                 blocks[block].sources[position] = added
@@ -200,21 +230,40 @@ extension SyntaxReader {
         accept("}")
     }
 
-    private mutating func offerAfterSource(_ added: SQLOutline.Source, _ list: SourceList, _ introduction: Introduction, path: [String]?) {
+    /// What has been written after a table's name besides its alias.
+    private struct SourceParts {
+        var hasPartitions = false
+        var hasHints = false
+    }
+
+    private mutating func offerAfterSource(_ added: SQLOutline.Source, _ list: SourceList, path: [String]?, _ parts: SourceParts) {
         guard atEnd else { return }
-        var keywords = afterSource(list, introduction)
-        if added.alias == nil { keywords += path == nil ? ["AS"] : ["AS", "PARTITION"] }
-        if path != nil { keywords += CompletionKeywords.indexHints }
-        guard added.alias == nil, let path else {
+        var keywords = afterSource(list)
+        if case .function = added.kind {
+            // Its alias is not optional.
+            offer(.keywords, added.alias == nil ? ["AS"] : keywords)
+            return
+        }
+        if added.alias == nil, !parts.hasHints { keywords.append("AS") }
+        if list.isDeletedFrom {
+            if added.alias != nil || parts.hasPartitions { keywords.removeAll { $0 == "USING" || $0 == "AS" } }
+            if !parts.hasPartitions { keywords.append("PARTITION") }
+        } else if path != nil {
+            if added.alias == nil, !parts.hasPartitions, !parts.hasHints { keywords.append("PARTITION") }
+            keywords += CompletionKeywords.indexHints
+        }
+        let takesAlias = added.alias == nil && !parts.hasHints && !(list.isDeletedFrom && parts.hasPartitions)
+        guard takesAlias, let path else {
             offer(.keywords, keywords)
             return
         }
         offer(.tableAlias(path: path), keywords)
     }
 
-    /// The clauses after a source; a joined one takes its condition first.
-    private func afterSource(_ list: SourceList, _ introduction: Introduction) -> [String] {
-        if case .join(needsCondition: true) = introduction { return ["ON", "USING"] + list.followers }
+    /// The clauses after a source; a joined one takes its condition first, and one of LEFT JOIN has to.
+    private func afterSource(_ list: SourceList) -> [String] {
+        if list.lacksCondition { return ["ON", "USING"] + CompletionKeywords.joinPhrases }
+        if list.conditions.contains(.mayHaveCondition) { return ["ON", "USING"] + list.followers.filter { !$0.hasPrefix("ON ") } }
         return list.followers
     }
 
@@ -243,7 +292,7 @@ extension SyntaxReader {
         offer(.keywords, ["INDEX", "KEY"])
         if !accept("INDEX") { accept("KEY") }
         offer(.keywords, CompletionKeywords.indexHintPurposes.texts)
-        _ = acceptPhrase(CompletionKeywords.indexHintPurposes)
+        if acceptPhrase(CompletionKeywords.indexHintPurposes) != nil { offer(.nothing) }
         _ = readNames { _ in .index(table: path) }
     }
 
@@ -284,11 +333,17 @@ extension SyntaxReader {
         var context = ExpressionContext(clause: .from, block: block)
         context.call = name.uppercased()
         context.startsItem = false
-        context.followers = ["COLUMNS"]
+        let isJSON = context.call == "JSON_TABLE"
         readParentheses { (reader: inout SyntaxReader) -> Void in
             while true {
                 reader.readExpression(context)
-                if reader.accept(",") { continue }
+                if reader.accept(",") {
+                    if isJSON {
+                        reader.readJSONPath()
+                        reader.offer(.keywords, ["COLUMNS"])
+                    }
+                    if reader.word != "COLUMNS" { continue }
+                }
                 if reader.accept("COLUMNS") {
                     reader.offer(.nothing)
                     reader.readJSONColumns(into: &columns)
@@ -304,38 +359,43 @@ extension SyntaxReader {
     private mutating func readJSONColumns(into columns: inout [String]) {
         var found: [String] = []
         readParentheses { (reader: inout SyntaxReader) -> Void in
-            while true {
+            repeat {
                 reader.offer(.keywords, ["NESTED PATH"])
-                if reader.word == "NESTED" {
-                    reader.next()
-                    reader.offer(.keywords, ["PATH"])
-                    reader.accept("PATH")
-                    if reader.source.isString(at: reader.index) { reader.next() }
-                    reader.offer(.keywords, ["COLUMNS"])
-                    if reader.accept("COLUMNS") { reader.readJSONColumns(into: &found) }
+                if reader.accept("NESTED") {
+                    reader.readNestedJSONColumns(into: &found)
                 } else if let name = reader.acceptName() {
                     found.append(name)
                     reader.readJSONColumn()
                 }
                 while !reader.atEnd, reader.word != ",", reader.word != ")", !reader.endsParentheses { reader.skipAnything() }
-                guard reader.accept(",") else { return }
-            }
+            } while reader.accept(",")
         }
         columns += found
+    }
+
+    private mutating func readNestedJSONColumns(into columns: inout [String]) {
+        offer(.keywords, ["PATH"])
+        accept("PATH")
+        readJSONPath()
+        offer(.keywords, ["COLUMNS"])
+        guard accept("COLUMNS") else { return }
+        offer(.nothing)
+        readJSONColumns(into: &columns)
     }
 
     private mutating func readJSONColumn() {
         if accept("FOR") {
             offer(.keywords, ["ORDINALITY"])
+            accept("ORDINALITY")
+            offer(.keywords)
             return
         }
         readDataType(["FOR ORDINALITY"] + CompletionKeywords.dataTypes)
         offer(.keywords, ["PATH", "EXISTS PATH"])
-        accept("EXISTS")
+        let tests = accept("EXISTS")
         offer(.keywords, ["PATH"])
-        accept("PATH")
-        offer(.nothing)
-        if source.isString(at: index) { next() }
-        offer(.keywords, ["DEFAULT", "NULL ON EMPTY", "NULL ON ERROR", "ERROR ON EMPTY", "ERROR ON ERROR"])
+        guard accept("PATH") else { return }
+        readJSONPath()
+        if tests { offer(.keywords) } else { readJSONReplies() }
     }
 }

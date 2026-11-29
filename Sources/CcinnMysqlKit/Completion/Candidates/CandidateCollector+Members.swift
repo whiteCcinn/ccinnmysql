@@ -98,6 +98,8 @@ extension CandidateCollector {
 
     mutating func addMembers(of path: [String], _ member: CompletionPosition.Member) {
         switch member {
+        case .table(.source):
+            if let database = path.last { addSourceMembers(of: database) }
         case let .table(role):
             guard let database = path.last else { return }
             let writer = tableWriter(role)

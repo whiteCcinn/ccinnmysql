@@ -784,4 +784,24 @@ struct CompletionCandidatesTests {
         #expect(Self.columns("SELECT 吉| FROM t", schema: schema) == ["`吉隆坡`"])
         #expect(Self.snippets("INSERT INTO t (|", schema: schema) == ["`order`, `吉隆坡`, `my col`, `a``b`, plain"])
     }
+
+    // MARK: Names of the query's own tables
+
+    @Test func lockedAndDeletedTablesAreThoseOfTheQuery() {
+        func names(_ text: String) -> [String] {
+            Self.complete(text).items.filter { $0.kind != .keyword }.map(\.insertText)
+        }
+        #expect(names("SELECT * FROM orders o JOIN customers ON o.customer_id = customers.id FOR UPDATE OF |") == ["o", "customers"])
+        #expect(names("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id FOR UPDATE OF o, |") == ["o", "c"])
+        #expect(names("SELECT * FROM (SELECT 1) d, orders o FOR SHARE OF |") == ["o"], "a derived table has no rows to lock")
+        #expect(names("DELETE | FROM orders o JOIN customers c ON o.customer_id = c.id") == ["o", "c"])
+        #expect(names("DELETE o, | FROM orders o JOIN customers c ON o.customer_id = c.id") == ["o", "c"])
+        #expect(names("DELETE o, c| FROM orders o JOIN customers c ON o.customer_id = c.id").first == "c")
+        #expect(names("DELETE shop.| FROM shop.orders, crm.contacts") == ["orders"])
+        #expect(names("DELETE | ").isEmpty)
+        #expect(Self.labels("DELETE |").contains("FROM"))
+        #expect(Self.complete("SELECT * FROM orders o FOR UPDATE OF |").autoOpen == .immediately)
+        #expect(Self.complete("DELETE | FROM orders o").autoOpen == .whenTyping, "FROM follows as often")
+        #expect(Self.complete("SELECT * FROM orders o FOR UPDATE OF |").missingColumns.isEmpty, "no columns are needed")
+    }
 }

@@ -38,6 +38,8 @@ struct SyntaxReader {
     var listed: [[String]] = []
     /// Aggregate calls read in the current query, window functions not counted.
     var aggregates = 0
+    /// The DELETE statements with several targets, or one before USING.
+    var multiTableDeletes: Set<Int> = []
     /// The queries that have a GROUP BY.
     var groupedBlocks: Set<Int> = []
     /// What may follow the query of an INSERT or a view, at the depth it is read at.
@@ -147,6 +149,8 @@ struct SyntaxReader {
         }
         depth += 1
         body(&self)
+        // What stands after the parenthesis cannot stand in it.
+        offer(.nothing)
         depth -= 1
         accept(")")
     }

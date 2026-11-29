@@ -76,7 +76,7 @@ extension SyntaxReader {
             closeBlock(last)
             next()
             offer(.keywords, CompletionKeywords.afterSetOperator)
-            if accept("ALL") || accept("DISTINCT") { offer(.keywords, CompletionKeywords.queryStarters) }
+            if accept("ALL") || accept("DISTINCT") { offer(.keywords, CompletionKeywords.afterSetQuantifier) }
             guard startsQueryTerm else { return }
             last = openBlock(.select, nesting: .setOperationBranch(first: first), parent: blocks[first].parent)
             readQueryTerm(last, resultOf: first)
@@ -193,25 +193,31 @@ extension SyntaxReader {
         offer(.keywords, ["ROW"])
         var isFirst = true
         repeat {
+            offer(.keywords, ["ROW"])
             accept("ROW")
             let start = index
-            readParentheses { (reader: inout SyntaxReader) -> Void in
-                var context = ExpressionContext(clause: .values, block: block)
-                context.startsItem = false
-                var position = 0
-                repeat {
-                    reader.readExpression(context)
-                    if isFirst {
-                        let output = SQLOutline.Output(value: .expression(hasAggregate: false), alias: "column_\(position)",
-                                                       range: reader.range(from: start))
-                        reader.blocks[block].outputs.append(output)
-                    }
-                    position += 1
-                } while reader.accept(",")
-            }
+            offer(.nothing)
+            readParentheses { (reader: inout SyntaxReader) -> Void in reader.readRow(block, from: start, isFirst: isFirst) }
             isFirst = false
         } while accept(",")
         offer(.keywords, followers(CompletionKeywords.afterQuery, block))
+    }
+
+    /// The values of a row; the first row has the columns.
+    private mutating func readRow(_ block: Int, from start: Int, isFirst: Bool) {
+        var context = ExpressionContext(clause: .values, block: block)
+        context.startsItem = false
+        var position = 0
+        repeat {
+            readExpression(context)
+            if isFirst { addColumn(position, to: block, from: start) }
+            position += 1
+        } while accept(",")
+    }
+
+    private mutating func addColumn(_ position: Int, to block: Int, from start: Int) {
+        let value = SQLOutline.Output.Value.expression(hasAggregate: false)
+        blocks[block].outputs.append(SQLOutline.Output(value: value, alias: "column_\(position)", range: range(from: start)))
     }
 
     /// `[db.]table` as a source of `block`; its path.
@@ -280,8 +286,10 @@ extension SyntaxReader {
 
     /// `keywords`, and what may follow the statement's query if `block` is at its level.
     func followers(_ keywords: [String], _ block: Int) -> [String] {
-        guard let queryTail, queryTail.depth == depth else { return keywords }
-        return keywords + queryTail.keywords
+        let isStatement = depth == 0 && queryTail == nil
+        let allowed: [String] = isStatement ? keywords : keywords.filter { !CompletionKeywords.statementOnly.contains($0) }
+        guard let queryTail, queryTail.depth == depth else { return allowed }
+        return allowed + queryTail.keywords
     }
 
     /// A word that starts another statement, or a clause of the statement around the query.
@@ -341,10 +349,13 @@ extension SyntaxReader {
 
     mutating func readLimit(followers keywords: [String]) {
         next()
+        var keywords = keywords
         repeat {
             offer(.nothing)
             if source.kind(at: index) == .number || source.kind(at: index) == .variable || word == "?" || (isName && word != "OFFSET") { next() }
             offer(.keywords, keywords)
+            // `LIMIT 1, 2`
+            keywords = keywords.filter { $0 != "OFFSET" }
         } while accept(",")
     }
 
@@ -366,9 +377,49 @@ extension SyntaxReader {
     private mutating func readInto(_ block: Int) {
         next()
         offer(.keywords, CompletionKeywords.intoTargets)
-        if accept("OUTFILE") || accept("DUMPFILE") { offer(.nothing) }
-        while !atEnd, word != ")", !endsParentheses, !startsStatement { skipAnything() }
-        offer(.keywords, followers(["FROM"] + CompletionKeywords.afterSource, block))
+        let rest = blocks[block].sources.isEmpty ? CompletionKeywords.afterInto : CompletionKeywords.locking
+        if word == "OUTFILE" || word == "DUMPFILE" {
+            let hasRows = word == "OUTFILE"
+            next()
+            offer(.nothing)
+            if source.isString(at: index) { next() }
+            if hasRows { readRowFormat(followers: rest) }
+        } else {
+            repeat {
+                offer(.nothing)
+                if source.kind(at: index) == .variable || isName { next() }
+            } while accept(",")
+        }
+        offer(.keywords, followers(rest, block))
+    }
+
+    /// `CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' ENCLOSED BY '"' LINES TERMINATED BY '\n'` of SELECT … INTO OUTFILE and
+    /// LOAD DATA, each part at most once and in this order.
+    mutating func readRowFormat(followers: [String]) {
+        var options = CompletionKeywords.rowFormatOptions.texts.filter { $0.hasPrefix("CHARACTER") || $0.hasPrefix("FIELDS") || $0.hasPrefix("LINES") }
+        while true {
+            offer(.keywords, options + followers)
+            guard let option = acceptPhrase(CompletionKeywords.rowFormatOptions) else { return }
+            if option == "CHARACTER SET" {
+                readCharacterSet(orDefault: false)
+                options.removeAll { $0 == option }
+            } else {
+                offer(.nothing)
+                if source.isString(at: index) { next() }
+                let isOfLines = option.hasPrefix("LINES") || option == "STARTING BY"
+                    || (option == "TERMINATED BY" && options.contains("STARTING BY")) || (option == "TERMINATED BY" && !options.contains("ENCLOSED BY"))
+                options = Self.rowFormat(after: option, ofLines: isOfLines)
+            }
+        }
+    }
+
+    /// What can follow an option of rows or lines.
+    private static func rowFormat(after option: String, ofLines: Bool) -> [String] {
+        let last = option.split(separator: " ").dropFirst(option.hasPrefix("FIELDS") || option.hasPrefix("COLUMNS") || option.hasPrefix("LINES") ? 1 : 0)
+            .joined(separator: " ")
+        if ofLines { return ["TERMINATED BY", "STARTING BY"].filter { $0 != last } }
+        let fields = ["TERMINATED BY", "ENCLOSED BY", "OPTIONALLY ENCLOSED BY", "ESCAPED BY"].filter { $0 != last }
+        return fields + ["LINES TERMINATED BY", "LINES STARTING BY"]
     }
 
     private mutating func readLocking(_ block: Int) {
@@ -379,15 +430,15 @@ extension SyntaxReader {
         next()
         offer(.keywords, CompletionKeywords.forLocks.texts)
         guard acceptPhrase(CompletionKeywords.forLocks) != nil else { return }
-        offer(.keywords, CompletionKeywords.lockOptions.texts + followers([], block))
-        while let option = acceptPhrase(CompletionKeywords.lockOptions) {
-            if option == "OF" {
-                repeat {
-                    offer(.table(.from))
-                    if isName { next() }
-                } while accept(",")
-            }
-            offer(.keywords, CompletionKeywords.lockOptions.texts)
+        let more = followers(CompletionKeywords.rowLocks, block)
+        offer(.keywords, ["OF"] + CompletionKeywords.lockOptions.texts + more)
+        if accept("OF") {
+            repeat {
+                offer(.table(.source))
+                if isName { next() }
+            } while accept(",")
+            offer(.keywords, CompletionKeywords.lockOptions.texts + more)
         }
+        if acceptPhrase(CompletionKeywords.lockOptions) != nil { offer(.keywords, more) }
     }
 }

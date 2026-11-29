@@ -89,6 +89,41 @@ struct CompletionPositionTests {
         """)
     }
 
+    /// After a finished predicate MySQL's grammar takes no other one on it, and no arithmetic.
+    @Test func whatTheGrammarLetsFollow() {
+        Self.check("""
+        SELECT * FROM t WHERE a IS NULL | => keywords ; ^AND, IS NOT TRUE, -IN, -LIKE, -BETWEEN, -DIV, -COLLATE, -ESCAPE
+        SELECT * FROM t WHERE a IS TRUE | => keywords ; ^AND, -IS NULL, -IN, -DIV
+        SELECT * FROM t WHERE a IS NULL = | => operand(where)
+        SELECT * FROM t WHERE a IN (1) | => keywords ; ^AND, IS NULL, -IN, -LIKE, -MOD
+        SELECT * FROM t WHERE a LIKE 'x' | => keywords ; ^AND, ESCAPE, COLLATE, -IN, -DIV
+        SELECT * FROM t WHERE a = 1 | => keywords ; -ESCAPE
+        SELECT * FROM t WHERE a LIKE 'x' ESCAPE '!' | => keywords ; ^AND, -ESCAPE, -IN
+        SELECT * FROM t WHERE a REGEXP 'x' | => keywords ; ^AND, DIV, -LIKE, -ESCAPE
+        SELECT * FROM t WHERE a = ANY | => nothing
+        SELECT * FROM t WHERE a > ALL | => nothing
+        SELECT * FROM t WHERE a = ANY (SELECT 1) | => keywords ; ^AND, -IN
+        SELECT * FROM t WHERE a LIKE 'x' AND b | => keywords ; ^IN, DIV
+        SELECT a + | => operand(select) ; EXISTS, -NOT
+        SELECT * FROM t WHERE a = | => operand(where) cmp=a eq ; EXISTS, -NOT, -NOT EXISTS
+        SELECT * FROM t WHERE NOT | => operand(where) item ; NOT
+        SELECT BINARY | => operand(select) ; -NOT
+        SELECT CASE WHEN a THEN | => operand(select) ; NOT
+        SELECT IF(a, | => operand(select) call=IF ; NOT
+        SELECT INTERVAL(1, 2) | => keywords ; ^FROM
+        SELECT INTERVAL 1 DAY | => keywords ; none
+        SELECT a + INTERVAL 1 DAY | => keywords ; ^FROM, LIKE
+        UPDATE t SET a = DEFAULT | => keywords ; ^WHERE, -IN, -AND
+        INSERT INTO t VALUES (DEFAULT | => keywords ; none
+        SELECT 1 UNION ALL | => keywords ; ^SELECT, -WITH
+        SELECT a FROM t ORDER BY a | => keywords ; -UNION ALL
+        SELECT a FROM t LIMIT 1 | => keywords ; -UNION, INTO OUTFILE
+        SELECT * FROM (SELECT a FROM t | => alias(t) @1 ; UNION ALL, -INTO OUTFILE
+        INSERT INTO t SELECT a FROM u | => alias(u) @1 ; -INTO OUTFILE
+        SELECT COUNT(* | => keywords ; none
+        """)
+    }
+
     /// Parentheses around a column change nothing; in rows, the columns at the same place are compared.
     @Test func comparedColumnsInParentheses() {
         Self.check("""
@@ -154,6 +189,15 @@ struct CompletionPositionTests {
         SELECT CAST(a | => keywords ; ^AS
         SELECT CAST(a AS | => dataType ; ^SIGNED, UNSIGNED, CHAR
         SELECT CAST(a AS CHAR(10)) | => keywords ; ^FROM
+        SELECT CAST(a AS SIGNED | => keywords ; none
+        SELECT CAST(a AS CHAR | => keywords ; ^CHARACTER SET
+        SELECT DATE_ADD(a, | => keywords ; ^INTERVAL
+        SELECT JSON_VALUE(a, '$.x' | => keywords ; ^RETURNING, NULL ON EMPTY
+        SELECT a-> | => nothing
+        SELECT MATCH | => nothing
+        SELECT SUBSTRING(a FROM 1 | => keywords ; ^FOR
+        SELECT POSITION(a | => keywords ; ^IN, -LIKE
+        SELECT TIMESTAMPADD(| => unit ; -DAY_HOUR
         SELECT CONVERT(a | => keywords ; ^USING
         SELECT CONVERT(a, | => dataType ; SIGNED
         SELECT CONVERT(a USING | => characterSet
@@ -204,7 +248,11 @@ struct CompletionPositionTests {
         SELECT SUM(a) OVER (ORDER BY a ROWS BETWEEN | => keywords ; ^UNBOUNDED PRECEDING, CURRENT ROW
         SELECT SUM(a) OVER (ORDER BY a ROWS BETWEEN 1 | => keywords ; ^PRECEDING, FOLLOWING
         SELECT SUM(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING | => keywords ; ^AND
-        SELECT SUM(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND | => keywords ; CURRENT ROW
+        SELECT SUM(a) OVER (ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND | => keywords ; ^CURRENT ROW, -UNBOUNDED PRECEDING
+        SELECT SUM(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW | => keywords ; none
+        SELECT SUM(a) OVER (ORDER BY a RANGE INTERVAL 1 | => unit
+        SELECT RANK(| => nothing
+        SELECT RANK() | => keywords ; ^OVER, -FROM
         SELECT SUM(a) OVER (ORDER BY a) | => keywords ; ^FROM, AS
         SELECT SUM(a) OVER w | => keywords ; ^FROM, AS
         SELECT a FROM t WINDOW | => nothing
@@ -266,6 +314,11 @@ struct CompletionPositionTests {
         SELECT * FROM a AS | => alias(a) ; none
         SELECT * FROM a x | => keywords ; ^WHERE, JOIN, FORCE INDEX, -AS
         SELECT * FROM a JOIN b | => alias(b) ; ^ON, USING, WHERE, AS
+        SELECT * FROM a LEFT JOIN b | => alias(b) ; ^ON, USING, JOIN, AS, -WHERE, -GROUP BY
+        SELECT * FROM a LEFT JOIN b x | => keywords ; ^ON, -WHERE, -ORDER BY
+        SELECT * FROM a LEFT JOIN b JOIN c ON b.x = c.x | => keywords ; ^AND, ON, -WHERE
+        SELECT * FROM a LEFT JOIN b JOIN c ON b.x = c.x ON a.x = b.x | => keywords ; ^AND, WHERE
+        SELECT * FROM a RIGHT JOIN b USING (x) | => keywords ; ^WHERE
         SELECT * FROM a JOIN b x | => keywords ; ^ON, USING, -AS
         SELECT * FROM a CROSS JOIN b x | => keywords ; ^WHERE, -ON
         SELECT * FROM (SELECT 1) | => keywords ; AS, WHERE
@@ -279,7 +332,7 @@ struct CompletionPositionTests {
         SELECT * FROM a FORCE INDEX (| => index(a)
         SELECT * FROM shop.a x USE INDEX (i, | => index(shop.a)
         SELECT * FROM a IGNORE INDEX FOR ORDER BY (| => index(a)
-        SELECT * FROM a FORCE INDEX (i) | => alias(a) ; ^WHERE
+        SELECT * FROM a FORCE INDEX (i) | => keywords ; ^WHERE, FORCE INDEX, -AS, -PARTITION
         SELECT * FROM 2024| => table.from
         SELECT * FROM JSON_TABLE(| => operand(from) call=JSON_TABLE
         SELECT * FROM JSON_TABLE(a, '$' COLUMNS (x | => dataType ; INT
@@ -329,6 +382,9 @@ struct CompletionPositionTests {
         SELECT a FROM t LIMIT 1 OFFSET 2 | => keywords ; -OFFSET, FOR UPDATE
         SELECT a FROM t FOR | => keywords ; ^UPDATE, SHARE
         SELECT a FROM t FOR UPDATE | => keywords ; SKIP LOCKED, NOWAIT
+        SELECT a FROM t x, u FOR UPDATE OF | => table.source
+        SELECT a FROM t FOR UPDATE OF t | => keywords ; ^NOWAIT, SKIP LOCKED, -OF
+        SELECT a FROM t FOR UPDATE SKIP LOCKED | => keywords ; -NOWAIT, -SKIP LOCKED
         SELECT a FROM t LOCK | => keywords ; ^IN SHARE MODE
         SELECT a FROM t LOCK IN | => keywords ; ^SHARE MODE
         SELECT a INTO | => keywords ; ^OUTFILE
@@ -465,14 +521,21 @@ struct CompletionPositionTests {
         UPDATE t SET a = 1 WHERE | => operand(where) item
         UPDATE t SET a = 1 WHERE b = 1 | => keywords ; ^AND, ORDER BY, LIMIT, -GROUP BY, -HAVING
         UPDATE t SET a = 1 ORDER BY | => operand(orderBy) item
-        DELETE | => keywords ; ^FROM
+        DELETE | => table.source ; ^FROM
+        DELETE | FROM a x JOIN b => table.source
         DELETE FROM | => table.target
+        DELETE FROM a, | => table.target ; none
+        DELETE FROM a, b | => keywords ; ^USING, -WHERE
         DELETE FROM t | => alias(t) ; ^WHERE, USING, ORDER BY, LIMIT, AS, -JOIN, -GROUP BY
         DELETE FROM t WHERE | => operand(where) item
         DELETE FROM t WHERE a = 1 | => keywords ; ^AND, ORDER BY, LIMIT, RETURNING
         DELETE FROM t USING | => table.from
         DELETE FROM t USING t JOIN | => table.join
-        DELETE a, | => table.target
+        DELETE a, | => table.source
+        DELETE a FROM t a WHERE a.x = 1 | => keywords ; ^AND, -ORDER BY, -LIMIT
+        DELETE FROM t x | => keywords ; ^WHERE, PARTITION, -USING, -FORCE INDEX
+        UPDATE t JOIN u ON t.a = u.a SET t.b = 1 | => keywords ; ^WHERE, -ORDER BY
+        REPLACE INTO t VALUES (1) | => keywords ; -ON DUPLICATE KEY UPDATE
         DELETE a | => keywords ; ^FROM
         DELETE a FROM t a | => keywords ; JOIN, WHERE
         DELETE FROM t WHERE a = 1 RETURNING | => operand(returning) item

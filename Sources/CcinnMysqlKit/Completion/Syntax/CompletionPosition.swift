@@ -35,6 +35,8 @@ struct CompletionPosition: Sendable, Equatable {
         case target
         /// `DROP VIEW |`, `SHOW CREATE VIEW |`.
         case view
+        /// `FOR UPDATE OF |`, `DELETE | FROM …`: a source of the block, by its alias or name.
+        case source
     }
 
     enum ColumnRole: Sendable, Equatable {
