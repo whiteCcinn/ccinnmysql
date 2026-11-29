@@ -125,8 +125,9 @@ extension CandidateCollector {
         case .groupBy:
             addGroupedOutputs(block, operand, names)
         case .orderBy, .having:
+            let listed = ListedNames(operand.listed)
             for output in block.outputs {
-                guard let alias = output.alias, !isListed([alias], in: operand) else { continue }
+                guard let alias = output.alias, !alias.isEmpty, !listed.contains([alias]) else { continue }
                 addOutputAlias(alias, relevance: CompletionRelevance.outputAlias)
             }
         case .select, .from, .on, .using, .where, .window, .limit, .set, .values, .returning, .call, .other:
@@ -138,53 +139,55 @@ extension CandidateCollector {
         add(CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "output", relevance: relevance))
     }
 
-    private func isListed(_ path: [String], in operand: CompletionPosition.Operand) -> Bool {
-        operand.listed.contains { listed in
-            listed.count == path.count && zip(listed, path).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
-        }
+    /// The names of a list, to look others up by.
+    private struct ListedNames {
+        private let keys: Set<String>
+
+        init(_ paths: [[String]]) { keys = Set(paths.map(Self.key)) }
+
+        func contains(_ path: [String]) -> Bool { keys.contains(Self.key(path)) }
+
+        private static func key(_ path: [String]) -> String { path.joined(separator: "\u{1F}").lowercased() }
     }
 
     private mutating func addGroupedOutputs(_ block: SQLOutline.Block, _ operand: CompletionPosition.Operand, _ names: ScopeNames) {
+        let listed = ListedNames(operand.listed)
         var texts: [String] = []
+        var seen = Set<String>()
         var isWhole = operand.listed.isEmpty
         var items: [CompletionItem] = []
+        func add(_ text: String, isListed: Bool, _ item: (Int) -> CompletionItem) {
+            guard seen.insert(text).inserted else { return }
+            texts.append(text)
+            if !isListed { items.append(item(max(CompletionRelevance.groupedOutput - items.count, CompletionRelevance.column + 1))) }
+        }
         for output in block.outputs {
-            let relevance = max(CompletionRelevance.groupedOutput - items.count, CompletionRelevance.column + 1)
-            switch output.value {
-            case .star:
+            let grouping = GroupingItem(output, in: context) { (alias: String) -> Bool in names.isOwnColumn(alias) }
+            switch grouping {
+            case .none:
                 isWhole = false
+            case .needless:
+                continue
             case let .column(path):
-                texts.append(context.qualified(path))
-                guard let name = path.last, !isListed(path, in: operand) else { continue }
                 let resolved = names.resolve(path)
                 let source = resolved.flatMap { names.display(ofSource: $0.source) }
-                items.append(CompletionItem(column: resolved?.column.name ?? name, info: resolved?.column.info, source: source,
-                                            insertText: context.qualified(path), relevance: relevance))
-            case .expression(hasAggregate: true):
-                continue
-            case .expression:
-                if let alias = output.alias {
-                    texts.append(context.written(alias))
-                    guard !isListed([alias], in: operand) else { continue }
-                    items.append(CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "output", relevance: relevance))
-                } else if let text = sourceText(of: output) {
-                    texts.append(text)
-                } else {
-                    isWhole = false
+                add(context.qualified(path), isListed: listed.contains(path)) { (relevance: Int) -> CompletionItem in
+                    CompletionItem(column: resolved?.column.name ?? path.last ?? "", info: resolved?.column.info, source: source,
+                                   insertText: context.qualified(path), relevance: relevance)
+                }
+            case let .alias(alias):
+                add(context.written(alias), isListed: listed.contains([alias])) { (relevance: Int) -> CompletionItem in
+                    CompletionItem(kind: .alias, label: alias, insertText: context.written(alias), detail: "output", relevance: relevance)
+                }
+            case let .expression(text):
+                // An expression never stands in back-quotes.
+                add(text, isListed: context.isQuoted) { (relevance: Int) -> CompletionItem in
+                    CompletionItem(kind: .alias, label: Self.shortened(text), insertText: text, detail: "output", relevance: relevance)
                 }
             }
         }
-        if isWhole, texts.count >= 2 {
-            addList(texts, detail: "all \(texts.count) of the SELECT list")
-        }
-        for item in items { add(item) }
-    }
-
-    /// An expression of the SELECT list, short enough to repeat.
-    private func sourceText(of output: SQLOutline.Output) -> String? {
-        guard !output.range.isEmpty, output.range.count <= 120 else { return nil }
-        let text = context.lexer.text(in: output.range)
-        return text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isWhitespace).joined(separator: " ") : text
+        if isWhole, texts.count >= 2 { addList(texts, detail: "all \(texts.count) of the SELECT list") }
+        for item in items { self.add(item) }
     }
 
     /// The columns of the SELECT list, which `addGroupedOutputs` lists.
@@ -204,8 +207,10 @@ extension CandidateCollector {
                            documentation: Self.shortened(text, to: 400), relevance: CompletionRelevance.wholeClause), matching: 0..<0)
     }
 
+    /// One line, so long.
     private static func shortened(_ text: String, to length: Int = 60) -> String {
-        text.count <= length ? text : text.prefix(length - 1) + "…"
+        let line = text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isNewline).joined(separator: " ") : text
+        return line.count <= length ? line : line.prefix(length - 1) + "…"
     }
 
     // MARK: Qualifiers

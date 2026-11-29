@@ -10,6 +10,10 @@ struct ScopeNames {
     private let qualifiers: [String?]
     /// The same unquoted, to be read.
     private let displays: [String?]
+    /// The places of the sources by their qualifier (lower-cased), innermost first.
+    private let placesByQualifier: [String: [Int]]
+    /// The first place of every column set, innermost first.
+    private let distinctPlaces: [Int]
 
     init(_ sources: [ScopeSource], in context: CompletionContext) {
         self.sources = sources
@@ -17,6 +21,9 @@ struct ScopeNames {
         let merged = MergedColumns(of: sources, in: context)
         self.merged = merged
         counts = Self.counts(of: sources, merged)
+        placesByQualifier = Dictionary(grouping: sources.indices) { sources[$0].qualifier?.lowercased() ?? "" }
+        var seen = Set<ObjectIdentifier>()
+        distinctPlaces = sources.indices.filter { seen.insert(ObjectIdentifier(sources[$0].columns)).inserted }
         let paths = Self.qualifiers(of: sources)
         qualifiers = paths.map { (path: [String]?) -> String? in path.map(context.qualified) }
         displays = paths.map { (path: [String]?) -> String? in path?.joined(separator: ".") }
@@ -107,11 +114,17 @@ struct ScopeNames {
     func resolve(_ path: [String]) -> (source: Int, column: ScopeColumn)? {
         guard let name = path.last?.lowercased() else { return nil }
         let qualifier = Array(path.dropLast())
-        for (index, source) in sources.enumerated() where qualifier.isEmpty || CompletionScope.names(source.outline, qualifier) {
-            if let column = source.columns.column(withKey: name) { return (index, column) }
-            // The innermost source of that name hides the others.
-            if !qualifier.isEmpty { return nil }
+        guard let own = qualifier.last else {
+            return distinctPlaces.lazy.compactMap { place in sources[place].columns.column(withKey: name).map { (place, $0) } }.first
         }
-        return nil
+        // The innermost source of that name hides the others.
+        let place = placesByQualifier[own.lowercased()]?.first { CompletionScope.names(sources[$0].outline, qualifier) }
+        return place.flatMap { place in sources[place].columns.column(withKey: name).map { (place, $0) } }
+    }
+
+    /// A source of the block itself has the column.
+    func isOwnColumn(_ name: String) -> Bool {
+        let key = name.lowercased()
+        return distinctPlaces.contains { sources[$0].level == 0 && sources[$0].columns.column(withKey: key) != nil }
     }
 }
