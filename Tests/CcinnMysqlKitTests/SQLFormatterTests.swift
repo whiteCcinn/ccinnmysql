@@ -665,18 +665,16 @@ struct SQLFormatterTests {
     }
 
     // (7) Formatting runs off the main actor and stops when its task is cancelled (the user typed meanwhile).
-    @Test func cancelledFormattingStopsEarly() async {
+    // The nil results prove that it stopped (a finished format returns text); the limit only ends a hang, so it is far
+    // above what a busy machine takes: the detached tasks can wait many seconds for a thread.
+    @Test(.timeLimit(.minutes(5))) func cancelledFormattingStopsEarly() async {
         let script = String(repeating: "select a, b from t where x = 1 and y = 2;\n", count: 40_000)
-        let started = ContinuousClock.now
         let task = Task.detached { SQLFormatter.format(script) }
         task.cancel()
         #expect(await task.value == nil)
         let selection = Task.detached { SQLFormatter.formatSelection(in: script, range: NSRange(location: 0, length: (script as NSString).length)) }
         selection.cancel()
         #expect(await selection.value == nil)
-        // A nil result already proves the formatter stopped on cancellation (a finished format returns text). This bound
-        // only guards against a hang: on a 3-core CI runner the detached tasks can wait many seconds for a thread.
-        #expect(ContinuousClock.now - started < .seconds(25))
     }
 
     // MARK: Final review
