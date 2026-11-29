@@ -309,8 +309,8 @@ final class CompletionSchemaStore {
     private func publish(_ found: [TableKey: [ColumnInfo]], asked: [TableKey], startedAt epoch: UInt64) {
         guard !isStopped else { return }
         // The cached snapshot is one holder of the dictionary of columns. Others may remain, and the write below then
-        // copies the dictionary (not the lists in it): an index keeps the one of the last request that named no table, and
-        // a request or a preparation in flight its own.
+        // copies the dictionary, not the lists in it (some 0.02 ms for 2,000 tables): an index keeps the one of the last
+        // request that named no table, and a request or a preparation in flight its own.
         cachedSnapshot = nil
         if columns.store(found, asked: asked, startedAt: epoch, now: now()) { schemaChanged() }
     }
