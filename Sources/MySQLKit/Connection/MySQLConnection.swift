@@ -247,7 +247,8 @@ public actor MySQLConnection {
             if let results = result as? [ResultSet], let last = results.last {
                 status = last.status
             }
-            if channel.isAbandoned {
+            // Cancelled while the answer arrived: the handler above has closed the transport.
+            if channel.isAbandoned || Task.isCancelled {
                 markBroken()
             } else {
                 self.channel = channel

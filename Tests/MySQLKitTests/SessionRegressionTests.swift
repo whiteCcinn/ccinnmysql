@@ -50,6 +50,30 @@ struct SessionRegressionTests {
         await client.close()
     }
 
+    /// The task is cancelled while its answer arrives: the cancellation closed the socket, so the connection must not go
+    /// back to the pool for the next caller to fail on.
+    @Test func aQueryAnsweredAsItIsCancelledDoesNotPoisonThePool() async throws {
+        let running = OSAllocatedUnfairLock<Task<[ResultSet], any Error>?>(initialState: nil)
+        let cluster = FakeCluster { sql in
+            if sql.contains("cancelled meanwhile") { running.withLock { $0 }?.cancel() }
+            return .packets(FakeCluster.rows("ok"))
+        }
+        let client = try await connect(cluster)
+        for _ in 0..<3 {
+            let query = Task {
+                // Until the test has the task to cancel.
+                while running.withLock({ $0 }) == nil { await Task.yield() }
+                return try await client.query("SELECT 'cancelled meanwhile'")
+            }
+            running.withLock { $0 = query }
+            _ = try? await query.value
+            running.withLock { $0 = nil }
+            let next = try await client.query("SELECT 'next'")
+            #expect(next.last?.scalar == "ok")
+        }
+        await client.close()
+    }
+
     @Test func lateCancelDoesNotCloseTheNextRun() async throws {
         let cluster = FakeCluster { sql in
             if sql.contains("first") { return .hang }
