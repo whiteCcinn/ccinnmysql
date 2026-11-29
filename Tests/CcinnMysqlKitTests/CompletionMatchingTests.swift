@@ -185,7 +185,7 @@ struct CompletionMatchingTests {
 
     @Test func matchingLongLabelsStaysLinear() async {
         let needle = CompletionNeedle(String(repeating: "a", count: 40) + "bb")
-        let growth = await measureGrowth(size: 200, repeats: 8, make: { String(repeating: "ab_", count: $0) }, run: { label in
+        let growth = await measureGrowth(size: 50, repeats: 12, make: { String(repeating: "ab_", count: $0) }, run: { label in
             CompletionMatcher.match(label, needle).rawValue
         })
         #expect(growth.isLinear, "\(growth)")

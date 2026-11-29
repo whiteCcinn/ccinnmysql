@@ -70,8 +70,8 @@ struct MergedColumns: Sendable {
         return names
     }
 
-    /// Words between `NATURAL` and the table.
-    private static let joinWords: Set<String> = ["JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "FULL"]
+    /// Words between `NATURAL` or `CROSS` and the table.
+    static let joinWords: Set<String> = ["JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "FULL"]
 
     private static func isNatural(_ source: SQLOutline.Source, in context: CompletionContext) -> Bool {
         var index = context.tokenIndex(at: source.range.lowerBound) - 1

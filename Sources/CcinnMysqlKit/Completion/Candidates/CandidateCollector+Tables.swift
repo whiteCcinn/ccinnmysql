@@ -167,7 +167,7 @@ extension CandidateCollector {
     private mutating func addJoins() -> TableBoosts {
         var boosts = TableBoosts()
         let finder = JoinConditions(schema: schema)
-        let accepts = acceptsAlias
+        let accepts = acceptsAlias && takesCondition
         let taken = takenNames
         let atCursor = sourceAtCursor
         let sources = (context.block?.sources ?? []).filter { $0 != atCursor && $0.range.upperBound <= context.cursor }
@@ -187,6 +187,17 @@ extension CandidateCollector {
             }
         }
         return boosts
+    }
+
+    /// NATURAL and CROSS joins have no condition.
+    private var takesCondition: Bool {
+        var index = context.tokenIndex(at: context.cursor) - 1
+        while context.tokens.indices.contains(index), let word = context.word(of: context.tokens[index]) {
+            if word == "NATURAL" || word == "CROSS" { return false }
+            guard MergedColumns.joinWords.contains(word) else { break }
+            index -= 1
+        }
+        return true
     }
 
     /// Relationships need no columns; without any, names do.

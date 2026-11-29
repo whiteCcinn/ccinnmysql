@@ -347,6 +347,10 @@ struct CompletionCandidatesTests {
         #expect(Self.snippets("SELECT * FROM orders o JOIN cus| c ON 1 = 1").isEmpty)
         #expect(!Self.snippets("SELECT * FROM orders o JOIN cus| WHERE 1 = 1").isEmpty)
         #expect(Self.snippets("SELECT * FROM orders o, cus|").isEmpty, "a comma takes no condition")
+        #expect(Self.snippets("SELECT * FROM orders o NATURAL LEFT JOIN cus|").isEmpty)
+        #expect(Self.snippets("SELECT * FROM orders o CROSS JOIN |").isEmpty)
+        #expect(Self.labels("SELECT * FROM orders o CROSS JOIN |").first == "customers", "related tables still come first")
+        #expect(!Self.snippets("SELECT * FROM orders o LEFT OUTER JOIN cus|").isEmpty)
     }
 
     static let unrelated: SchemaSnapshot = {
@@ -527,6 +531,9 @@ struct CompletionCandidatesTests {
         #expect(Self.columns("ALTER TABLE customers DROP COLUMN |") == ["id", "name", "city", "referrer_id"])
         #expect(Self.columns("CREATE INDEX i ON customers (name, |") == ["id", "city", "referrer_id"])
         #expect(Self.columns("CREATE TABLE t (a INT, b INT, KEY (a, |") == ["b"])
+        #expect(Self.columns("CREATE TABLE t (a INT, b INT, FOREIGN KEY (|") == ["a", "b"])
+        #expect(Self.columns("CREATE TABLE t (a INT, b INT, FOREIGN KEY (a) REFERENCES customers (|").first == "id")
+        #expect(Self.columns("CREATE TABLE t (a INT, b INT, FOREIGN KEY (a, b) REFERENCES shop.customers (id, |").first == "name")
     }
 
     @Test func fixedListsOfferTheirValues() {

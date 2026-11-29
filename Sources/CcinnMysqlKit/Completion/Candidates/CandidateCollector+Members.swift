@@ -23,9 +23,24 @@ extension CandidateCollector {
 
     /// The columns a CREATE TABLE defines, or those the table has.
     private mutating func addDefinitionColumns(of table: [String], except listed: Set<String>) {
-        addDefinedColumns(except: listed)
-        guard context.block?.definedColumns.isEmpty ?? true else { return }
+        if let block = context.block, !block.definedColumns.isEmpty, !isReference {
+            addDefinedColumns(except: listed)
+            return
+        }
         for column in (scope.columns(ofTable: table) ?? .none).list where !listed.contains(column.key) { addPlain(column, of: table.last) }
+    }
+
+    /// `REFERENCES t (|`: columns of another table than the one being defined.
+    private var isReference: Bool {
+        var index = context.tokenIndex(at: context.cursor) - 1
+        // The names listed so far, up to their parenthesis.
+        while context.tokens.indices.contains(index), !context.isPunctuation(context.tokens[index], 0x28) {
+            guard CompletionEngine.isName(context.tokens[index]) || context.isPunctuation(context.tokens[index], 0x2C) else { return false }
+            index -= 1
+        }
+        index -= 1
+        guard path(endingAt: &index, afterDot: false) != nil, context.tokens.indices.contains(index) else { return false }
+        return context.word(of: context.tokens[index]) == "REFERENCES"
     }
 
     private mutating func addPlain(_ column: ScopeColumn, of source: String?) {

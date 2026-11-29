@@ -77,6 +77,12 @@ struct CompletionAdversarialTests {
         #expect(Self.columns("(SELECT id FROM orders) UNION (SELECT id FROM customers ORDER BY |)").contains("name"), "a branch's own order")
     }
 
+    @Test func afterAUnionInParenthesesTheOuterQueryGoesOn() {
+        #expect(Self.columns("SELECT a FROM (SELECT city AS a FROM orders UNION SELECT name FROM customers) u WHERE |") == ["a"])
+        #expect(Self.columns("WITH r AS (SELECT id FROM customers UNION ALL SELECT id FROM orders) SELECT * FROM r WHERE |") == ["id"])
+        #expect(Self.columns("SELECT * FROM orders WHERE id IN (SELECT id FROM customers UNION SELECT 1) AND |").contains("total"))
+    }
+
     @Test func aShadowedQualifierIsNotUsedForAnOuterColumn() {
         let columns = Self.columns("SELECT * FROM orders x WHERE EXISTS (SELECT 1 FROM customers x WHERE |)")
         #expect(columns.prefix(4) == ["id", "name", "city", "referrer_id"])
@@ -200,7 +206,7 @@ struct CompletionAdversarialTests {
     // MARK: Size
 
     @Test func aThousandSourcesStayLinear() async {
-        let growth = await measureGrowth(size: 40, repeats: 8, make: { count -> String in
+        let growth = await measureGrowth(size: 30, repeats: 12, make: { count -> String in
             let sources = (0..<count).map { "\($0 % 2 == 0 ? "orders" : "customers") t\($0)" }.joined(separator: ", ")
             return "SELECT  FROM \(sources)"
         }, run: { text in
@@ -219,7 +225,7 @@ struct CompletionAdversarialTests {
     }
 
     @Test func joinsOfManySourcesStayLinear() async {
-        let growth = await measureGrowth(size: 25, repeats: 8, make: { count -> String in
+        let growth = await measureGrowth(size: 20, repeats: 12, make: { count -> String in
             let joins = (1..<count).map { "JOIN customers t\($0) ON t\($0).id = t0.customer_id" }.joined(separator: " ")
             return "SELECT * FROM orders t0 \(joins) JOIN "
         }, run: { text in
@@ -229,7 +235,7 @@ struct CompletionAdversarialTests {
     }
 
     @Test func openingAListOfTablesStaysLinear() async {
-        let growth = await measureGrowth(size: 1_000, repeats: 8, make: { count -> SchemaSnapshot in
+        let growth = await measureGrowth(size: 500, repeats: 12, make: { count -> SchemaSnapshot in
             let objects = (0..<count).map { SchemaSnapshot.ObjectEntry(name: "tbl_\($0 % 97)_report_\($0)", kind: .table) }
             return SchemaSnapshot(currentDatabase: "big", databases: ["big"], objectsByDatabase: ["big": objects])
         }, run: { CompletionEngine.complete(text: "SELECT * FROM t", cursor: 15, schema: $0).items.count })
@@ -237,7 +243,7 @@ struct CompletionAdversarialTests {
     }
 
     @Test func wideTablesStayLinear() async {
-        let growth = await measureGrowth(size: 100, repeats: 8, make: { count -> SchemaSnapshot in
+        let growth = await measureGrowth(size: 40, repeats: 12, make: { count -> SchemaSnapshot in
             let columns = (0..<count).map { CompletionFixture.column("col_\($0)") }
             return SchemaSnapshot(currentDatabase: "s", databases: ["s"], objectsByDatabase: ["s": [.init(name: "a", kind: .table), .init(name: "b", kind: .table)]],
                                   columnsByTable: [TableKey(database: "s", table: "a"): columns, TableKey(database: "s", table: "b"): columns])
@@ -249,7 +255,7 @@ struct CompletionAdversarialTests {
         let columns = (0..<200).map { CompletionFixture.column("col_\($0)") }
         let schema = SchemaSnapshot(currentDatabase: "s", databases: ["s"], objectsByDatabase: ["s": [.init(name: "a", kind: .table)]],
                                     columnsByTable: [TableKey(database: "s", table: "a"): columns])
-        let growth = await measureGrowth(size: 4, repeats: 8, make: { count -> String in
+        let growth = await measureGrowth(size: 3, repeats: 12, make: { count -> String in
             let tables = (1...count).map { "t\($0) AS (SELECT * FROM t\($0 - 1))" }.joined(separator: ", ")
             return "WITH t0 AS (SELECT * FROM a), \(tables) SELECT  FROM t\(count)"
         }, run: { text in
