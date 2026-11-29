@@ -181,11 +181,12 @@ struct SQLEditorTests {
     @Test func aNoticeGoesAwayOnItsOwn() async throws {
         let harness = EditorHarness("select 1.end")
         let formatting = formatting(harness)
-        formatting.noticeDuration = .milliseconds(50)
         await formatting.start(options: SQLFormatOptions(), detached: detached(""))?.value
         #expect(formatting.notice == .unsafe)
-        for _ in 0..<100 where formatting.notice != nil { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(formatting.notice == nil)
+        // A shorter one may be gone before this test gets to look.
+        formatting.noticeDuration = .milliseconds(50)
+        await formatting.start(options: SQLFormatOptions(), detached: detached(""))?.value
+        #expect(try await eventually { formatting.notice == nil })
     }
 
     // Review #5b: before the session's sql_mode is known, text that some mode reads differently is refused with its own
@@ -269,7 +270,7 @@ struct SQLEditorTests {
         #expect(harness.coordinator.hasPendingEdits)
         harness.render()
         #expect(harness.textView.string == "-- c\nSELECT 1")
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(try await eventually { !harness.coordinator.hasPendingEdits })
         #expect(harness.text == "-- c\nSELECT 1")
         #expect(!harness.coordinator.hasPendingEdits)
     }
@@ -337,8 +338,6 @@ struct CompletionPopupTests {
         return list
     }
 
-    private func runLoop(for seconds: TimeInterval = 0.3) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
-
     private func pixels(of panel: NSPanel) throws -> Data {
         let view = try #require(panel.contentView)
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -354,7 +353,7 @@ struct CompletionPopupTests {
         panel.setFrame(frame, display: true)
         panel.orderFront(nil)
         defer { panel.orderOut(nil) }
-        runLoop()
+        panel.displayIfNeeded()
         return try pixels(of: panel)
     }
 
@@ -368,9 +367,9 @@ struct CompletionPopupTests {
         let frame = NSRect(origin: NSPoint(x: 240, y: 320), size: panel.fittingContentSize)
         panel.setFrame(frame, display: true)
         panel.orderFront(nil)
-        runLoop()
+        panel.displayIfNeeded()
         panel.show(list(of: second, prefix: "from"))
-        runLoop()
+        panel.displayIfNeeded()
         let shown = try pixels(of: panel)
         panel.orderOut(nil)
 
@@ -391,7 +390,7 @@ struct CompletionPopupTests {
         for text in ["select *", "select * from crm_contact", "select * from crm_contact order by id desc"] {
             let harness = EditorHarness(text, completionSchema: Self.schema)
             harness.typeAtEnd(" ")
-            #expect(try await harness.shownCompletions(within: .milliseconds(300)) == nil, "\(text)")
+            #expect(try await harness.completionsOnceAnswered() == nil, "\(text)")
         }
     }
 
@@ -400,7 +399,8 @@ struct CompletionPopupTests {
         for typed in ["\n", "    "] {
             let harness = EditorHarness("select *\nfrom", completionSchema: Self.schema)
             harness.type(typed, at: (harness.textView.string as NSString).length)
-            #expect(try await harness.shownCompletions(within: .milliseconds(300)) == nil, "\(typed.debugDescription)")
+            #expect(harness.completionRequests.count == 0, "nothing is asked, so nothing can open: \(typed.debugDescription)")
+            #expect(harness.listedLabels == nil)
         }
     }
 
@@ -411,7 +411,7 @@ struct CompletionPopupTests {
         #expect(try await harness.shownCompletions()?.first == "crm_contact")
         harness.typeAtEnd(" ")
         #expect(harness.coordinator.visibleCompletions == nil)
-        #expect(try await harness.shownCompletions(within: .milliseconds(300)) == nil)
+        #expect(try await harness.completionsOnceAnswered() == nil)
     }
 
     // Spec "Suggestions follow typing": the list follows each key at once, and Return takes the name typed.
@@ -453,10 +453,12 @@ struct CompletionPopupTests {
 
     // A server round trip outlasts several keys: its answer is narrowed to what was typed since, not thrown away.
     @Test func aLateAnswerIsNarrowedToTheTextTypedSinceTheRequest() async throws {
-        let harness = EditorHarness("select * from ", completionSchema: Self.schema, providerDelay: .milliseconds(150))
+        let server = Gate(isOpen: false)
+        let harness = EditorHarness("select * from ", completionSchema: Self.schema, server: server)
         harness.typeAtEnd("c")
-        try await Task.sleep(for: .milliseconds(30))
+        #expect(try await eventually { server.held == 1 })
         harness.typeAtEnd("rm_p")
+        server.open()
         #expect(try await harness.shownCompletions() == ["crm_pipeline"])
         #expect(harness.completionRequests.count == 1, "the keys typed while it ran did not ask again")
     }
@@ -464,16 +466,13 @@ struct CompletionPopupTests {
     // The provider answers with what it knows, then again once missing tables have loaded.
     @Test func aSecondAnswerReplacesTheFirst() async throws {
         let harness = EditorHarness("select * from ")
-        let empty = SchemaSnapshot(currentDatabase: "demo", databases: ["demo"], objectsByDatabase: ["demo": []])
-        harness.completionProvider = { request, deliver in
-            Task {
-                deliver(CompletionEngine.complete(request, schema: empty))
-                try? await Task.sleep(for: .milliseconds(80))
-                deliver(CompletionEngine.complete(request, schema: Self.schema))
-            }
-        }
+        let server = Gate(isOpen: false)
+        harness.completionProvider = Self.twoAnswers(first: [], then: server)
         harness.render()
         harness.typeAtEnd("crm_p")
+        #expect(try await eventually { server.held == 1 })
+        #expect(harness.listedLabels == nil, "the first answer has no such table")
+        server.open()
         #expect(try await harness.shownCompletions() == ["crm_pipeline"])
     }
 
@@ -502,17 +501,17 @@ struct CompletionPopupTests {
         #expect(try await harness.shownCompletions() != nil)
         harness.type("x", at: 0)
         #expect(harness.coordinator.visibleCompletions == nil)
-        #expect(try await harness.shownCompletions(within: .milliseconds(300)) == nil)
+        #expect(try await harness.completionsOnceAnswered() == nil)
     }
 
-    /// Answers first from a schema with only `first` tables, then, 80 ms later, from the whole schema.
-    private static func twoAnswers(first: [String]) -> CompletionProvider {
+    /// Answers first from a schema with only `first` tables, then, once `server` is open, from the whole schema.
+    private static func twoAnswers(first: [String], then server: Gate) -> CompletionProvider {
         let partial = SchemaSnapshot(currentDatabase: "demo", databases: ["demo"],
                                      objectsByDatabase: ["demo": first.map { SchemaSnapshot.ObjectEntry(name: $0, kind: .table) }])
         return { request, deliver in
             Task {
                 deliver(CompletionEngine.complete(request, schema: partial))
-                try? await Task.sleep(for: .milliseconds(80))
+                await server.pass()
                 deliver(CompletionEngine.complete(request, schema: Self.schema))
             }
         }
@@ -521,10 +520,12 @@ struct CompletionPopupTests {
     // Review #1: the first answer's top row was still selected after the second answer, so Return took a worse match.
     @Test func theBestMatchIsSelectedWhenTheSecondAnswerArrives() async throws {
         let harness = EditorHarness("select * from ")
-        harness.completionProvider = Self.twoAnswers(first: ["crm_pipeline", "mv_report_crm_hour"])
+        let server = Gate(isOpen: false)
+        harness.completionProvider = Self.twoAnswers(first: ["crm_pipeline", "mv_report_crm_hour"], then: server)
         harness.render()
         harness.typeAtEnd("crm")
         #expect(try await harness.shownCompletions() == ["crm_pipeline", "mv_report_crm_hour"])
+        server.open()
         try await harness.waitForCompletions(["crm_contact", "crm_pipeline", "mv_report_crm_hour", "dw_sales_crm_funnel_daily"])
         harness.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(harness.textView.string == "select * from crm_contact")
@@ -532,11 +533,13 @@ struct CompletionPopupTests {
 
     @Test func aSelectionTheUserMovedSurvivesTheSecondAnswer() async throws {
         let harness = EditorHarness("select * from ")
-        harness.completionProvider = Self.twoAnswers(first: ["crm_pipeline", "mv_report_crm_hour"])
+        let server = Gate(isOpen: false)
+        harness.completionProvider = Self.twoAnswers(first: ["crm_pipeline", "mv_report_crm_hour"], then: server)
         harness.render()
         harness.typeAtEnd("crm")
         #expect(try await harness.shownCompletions() == ["crm_pipeline", "mv_report_crm_hour"])
         harness.textView.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        server.open()
         try await harness.waitForCompletions(["crm_contact", "crm_pipeline", "mv_report_crm_hour", "dw_sales_crm_funnel_daily"])
         harness.textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(harness.textView.string == "select * from mv_report_crm_hour")
@@ -553,9 +556,11 @@ struct CompletionPopupTests {
 
     // Review #5: Backspace before the first answer arrived dropped the request.
     @Test func backspaceWhileTheFirstAnswerIsOnItsWayKeepsIt() async throws {
-        let harness = EditorHarness("select * from ", completionSchema: Self.schema, providerDelay: .milliseconds(150))
+        let server = Gate(isOpen: false)
+        let harness = EditorHarness("select * from ", completionSchema: Self.schema, server: server)
         harness.typeAtEnd("crm_p")
         harness.textView.deleteBackward(nil)
+        server.open()
         #expect(try await harness.shownCompletions()?.prefix(2) == ["crm_contact", "crm_pipeline"])
         #expect(harness.completionRequests.count == 1)
     }
@@ -563,7 +568,7 @@ struct CompletionPopupTests {
     // Review #7: every request lexed the whole script; the engine now gets the statement at the cursor.
     @Test func onlyTheStatementAtTheCursorGoesToTheEngine() async throws {
         let script = String(repeating: "SELECT 1;\n", count: 500)
-        let harness = EditorHarness(script + "select * from ", completionSchema: Self.schema)
+        let harness = EditorHarness(script + "select * from ", completionSchema: Self.schema, scrolls: true)
         harness.typeAtEnd("crm_p")
         #expect(try await harness.shownCompletions() == ["crm_pipeline"])
         #expect(harness.completionRequests.texts.allSatisfy { ($0 as NSString).length < 100 }, "\(harness.completionRequests.texts.map(\.count))")
@@ -576,13 +581,9 @@ struct CompletionPopupTests {
         harness.typeAtEnd("crm")
         #expect(try await harness.shownCompletions()?.count == 4)
         harness.typeAtEnd("_p")
-        let deadline = ContinuousClock.now + .seconds(2)
-        while harness.coordinator.visibleCompletions?.map(\.label) != ["crm_pipeline"], ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(harness.coordinator.visibleCompletions?.map(\.label) == ["crm_pipeline"])
+        #expect(harness.listedLabels == ["crm_pipeline"], "narrowed within the key")
         harness.typeAtEnd("ipeline")
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(harness.coordinator.visibleCompletions == nil, "only the exact name is left")
+        #expect(harness.listedLabels == nil, "only the exact name is left")
+        #expect(try await harness.completionsOnceAnswered() == nil)
     }
 }

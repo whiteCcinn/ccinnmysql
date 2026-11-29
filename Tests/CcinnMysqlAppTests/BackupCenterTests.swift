@@ -12,6 +12,38 @@ private final class PanelAnswers {
     var exportPanelShown = 0
 }
 
+/// Secrets that can be read only once the test opens the gate: it holds an export, off the main actor, in the middle of
+/// its work.
+private final class GatedSecretStore: SecretStore {
+    private let base: InMemorySecretStore
+    private let gate = DispatchSemaphore(value: 0)
+    private let arrivals: AsyncStream<Void>
+    private let arrival: AsyncStream<Void>.Continuation
+
+    init(_ base: InMemorySecretStore) {
+        self.base = base
+        (arrivals, arrival) = AsyncStream.makeStream()
+    }
+
+    /// Returns once an operation is held.
+    func waitForArrival() async {
+        for await _ in arrivals { return }
+    }
+
+    /// Lets every read through, this one and later ones.
+    func open() { gate.signal() }
+
+    func secret(for key: SecretKey) throws -> String? {
+        arrival.yield()
+        // Never for good: a test that failed before it opened the gate must still end.
+        guard gate.wait(timeout: .now() + 300) == .success else { throw SecretStoreError(message: "the gate stayed closed") }
+        gate.signal()
+        return try base.secret(for: key)
+    }
+
+    func setSecret(_ value: String?, for key: SecretKey) throws { try base.setSecret(value, for: key) }
+}
+
 /// One Mac for the backup window: its own data directory, secrets, settings and file choices.
 @MainActor
 private final class TestMac {
@@ -22,9 +54,10 @@ private final class TestMac {
     let answers = PanelAnswers()
     let center: BackupCenter
 
-    init(home: String) {
+    /// `secretStore`: what the backup window reads secrets from, when that is not `secrets` itself.
+    init(home: String, secretStore: ((InMemorySecretStore) -> any SecretStore)? = nil) {
         profiles = ProfileStore(repository: ProfileRepository(directory: directory, secrets: secrets))
-        let stores = BackupCenter.Stores(profiles: profiles, secretStore: secrets,
+        let stores = BackupCenter.Stores(profiles: profiles, secretStore: secretStore?(secrets) ?? secrets,
                                          knowledge: KnowledgeStore(directory: directory.appendingPathComponent("Knowledge", isDirectory: true)),
                                          historyDirectory: directory.appendingPathComponent("History", isDirectory: true),
                                          snapshotDirectory: directory.appendingPathComponent("Backups", isDirectory: true), defaultsSuite: suite, home: home)
@@ -230,20 +263,35 @@ struct BackupCenterTests {
     }
 
     // Review: a second flow started while one runs must be refused, not overwrite the first one's state.
-    @Test func nothingStartsWhileAnOperationRuns() async throws {
-        let mac = TestMac(home: "/Users/me")
-        defer { mac.remove() }
-        try mac.profiles.save(ConnectionProfile(name: "prod", host: "db.prod"), password: nil, sshSecret: nil)
+    @Test(.timeLimit(.minutes(10))) func nothingStartsWhileAnOperationRuns() async throws {
+        var gate: GatedSecretStore?
+        let mac = TestMac(home: "/Users/me") { secrets in
+            let store = GatedSecretStore(secrets)
+            gate = store
+            return store
+        }
+        let held = try #require(gate)
+        defer {
+            held.open()
+            mac.remove()
+        }
+        try mac.profiles.save(ConnectionProfile(name: "prod", host: "db.prod"), password: "p-prod", sshSecret: nil)
         let file = mac.directory.appendingPathComponent("busy.\(BackupFormat.fileExtension)")
         mac.exportURL = file
         mac.center.beginExport()
+        mac.center.includePasswords = true
+        mac.center.passphrase = passphrase
+        mac.center.passphraseConfirmation = passphrase
         let export = Task { await mac.center.export() }
-        await Task.yield()
+        await held.waitForArrival()
         #expect(mac.center.isBusy)
         await mac.center.open(file)
+        #expect(mac.center.importURL == nil && mac.center.isBusy, "no file is opened while busy")
         mac.center.beginExport()
+        #expect(mac.center.isBusy, "no other export starts")
         mac.center.showHome()
-        #expect(mac.center.importURL == nil && mac.center.isBusy, "every entry point is refused while busy")
+        #expect(mac.center.isBusy, "and the operation is not left")
+        held.open()
         await export.value
         #expect(mac.center.stage == .exported)
     }

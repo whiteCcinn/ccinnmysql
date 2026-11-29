@@ -158,6 +158,99 @@ extension CompletionPopupTests {
         #expect(harness.panel == nil)
     }
 
+    private static let shop = SchemaSnapshot(
+        currentDatabase: "shop", databases: ["shop"],
+        objectsByDatabase: ["shop": ["customers", "order items", "order_items", "orders"].map { SchemaSnapshot.ObjectEntry(name: $0, kind: .table) }])
+
+    /// An editor whose engine answers within the key event, with the caret at `|`.
+    private func engineEditor(_ marked: String) -> EditorHarness {
+        let caret = (marked as NSString).range(of: "|").location
+        let provider: CompletionProvider = { request, deliver in
+            deliver(CompletionEngine.complete(request, schema: Self.shop))
+            return nil
+        }
+        let harness = EditorHarness(marked.replacingOccurrences(of: "|", with: ""), completionProvider: provider)
+        harness.placeCaret(caret)
+        return harness
+    }
+
+    // A back-quote opens a quoted name that runs to the next one on the line: a list there would replace all that text.
+    @Test(arguments: ["SELECT * FROM |orders o JOIN `customers` c", "SELECT * FROM |orders o JOIN `customers` c JOIN `orders` x",
+                      "SELECT * FROM |orders", "SELECT * FROM |orders o\nJOIN `customers` c", "SELECT * FROM orders| o"])
+    func aBackQuoteWithoutItsPairOpensNothing(_ marked: String) {
+        for selector in [insertNewline(), #selector(NSResponder.insertTab(_:))] {
+            let harness = engineEditor(marked)
+            let text = harness.textView.string
+            let caret = harness.caret
+            harness.typeAtCaret("`")
+            #expect(harness.caret == caret + 1)
+            #expect(harness.panel == nil)
+            harness.press(selector)
+            let typed = harness.textView.string as NSString
+            #expect(typed.substring(to: caret + 1) == (text as NSString).substring(to: caret) + "`")
+            #expect(typed.hasSuffix((text as NSString).substring(from: caret)), "nothing after the caret is gone: \(typed)")
+        }
+    }
+
+    /// What Tab makes of `typed` at `|` in `marked`; `nil` when no list is open.
+    private func accepting(_ typed: String, at marked: String) -> String? {
+        let harness = engineEditor(marked)
+        harness.typeAtCaret(typed)
+        guard harness.panel != nil else { return nil }
+        harness.press(#selector(NSResponder.insertTab(_:)))
+        return harness.textView.string
+    }
+
+    // The engine takes a quote without a closing one for an open name: only the letters typed are replaced.
+    @Test func anOpenQuotedNameReplacesItsLettersOnlyWhateverFollowsOnItsLine() {
+        #expect(accepting("`cus", at: "SELECT * FROM |orders o JOIN `customers` c") == "SELECT * FROM `customers` o JOIN `customers` c")
+        #expect(accepting("`cus", at: "SELECT * FROM |orders o JOIN `customers` c JOIN `orders` x")
+            == "SELECT * FROM `customers` o JOIN `customers` c JOIN `orders` x")
+        #expect(accepting("ord", at: "SELECT * FROM `| WHERE id = 1 AND `city` = 2") == "SELECT * FROM `orders` WHERE id = 1 AND `city` = 2")
+        #expect(accepting("`cus", at: "SELECT '`' FROM |orders o JOIN `customers` c") == "SELECT '`' FROM `customers` o JOIN `customers` c")
+    }
+
+    // A quote in a string or a comment is no quote of a name: a closed name is replaced up to its own.
+    @Test func aQuoteInAStringLeavesAClosedNameAlone() {
+        #expect(accepting("`ord", at: "SELECT * FROM | o WHERE a = '`'") == "SELECT * FROM `orders` o WHERE a = '`'")
+        #expect(accepting("rd", at: "SELECT * FROM `o|x` o WHERE a = '`'") == "SELECT * FROM `orders` o WHERE a = '`'")
+        #expect(accepting("ord", at: "SELECT * FROM `|` o JOIN `customers c") == "SELECT * FROM `orders` o JOIN `customers c")
+        #expect(accepting("order i", at: "SELECT * FROM `|` o WHERE a = '`' AND b = '`'") == "SELECT * FROM `order items` o WHERE a = '`' AND b = '`'")
+    }
+
+    // Where the range the engine found would leave the name's closing quote behind, or take the text up to a quote that
+    // is in a string or a comment, nothing is listed.
+    @Test(arguments: [("`order i", "SELECT * FROM | o WHERE a = '`'"), ("`order i", "SELECT * FROM | o -- it`s"),
+                      ("`order i", "SELECT * FROM | o JOIN `customers c"), ("order item", "SELECT * FROM `|x wide` o WHERE a = '`'"),
+                      ("r", "SELECT * FROM `o|der items` o WHERE a = '`'"), ("`or", "SELECT * FROM |orders o WHERE a = '`'"),
+                      ("`or", "SELECT * FROM |orders o WHERE a = 1 -- it`s")])
+    func aQuotedNameWhoseEndIsInDoubtListsNothing(_ typed: String, _ marked: String) {
+        let result = accepting(typed, at: marked)
+        #expect(result == nil)
+    }
+
+    @Test func aQuotedNameWithoutAClosingQuoteOnItsLineReplacesItsLettersOnly() {
+        let harness = engineEditor("SELECT * FROM |orders o\nJOIN `customers` c")
+        harness.typeAtCaret("`cus")
+        #expect(harness.listedLabels == ["customers"])
+        harness.press(#selector(NSResponder.insertTab(_:)))
+        #expect(harness.textView.string == "SELECT * FROM `customers` o\nJOIN `customers` c")
+    }
+
+    @Test func aClosedQuotedNameBeforeAnotherOneIsReplacedInItsQuotes() {
+        let paired = engineEditor("SELECT * FROM | o JOIN `customers` c")
+        paired.typeAtCaret("`")
+        #expect(paired.textView.string == "SELECT * FROM `` o JOIN `customers` c")
+        paired.typeAtCaret("order_i")
+        #expect(paired.listedLabels == ["order_items"])
+        paired.press(#selector(NSResponder.insertTab(_:)))
+        #expect(paired.textView.string == "SELECT * FROM `order_items` o JOIN `customers` c")
+        let inside = engineEditor("SELECT * FROM `o|x` o JOIN `customers` c")
+        inside.typeAtCaret("rder_")
+        inside.press(#selector(NSResponder.insertTab(_:)))
+        #expect(inside.textView.string == "SELECT * FROM `order_items` o JOIN `customers` c")
+    }
+
     @Test func everythingBetweenBackQuotesNarrowsTheList() {
         for held in [false, true] {
             let (harness, script) = editor("select ", [completionItem("order items"), completionItem("order.(old)"), completionItem("orders")])
@@ -435,6 +528,77 @@ extension CompletionPopupTests {
         undo.undo()
         #expect(harness.textView.string == "")
         #expect(harness.panel == nil)
+    }
+
+    /// Runs the run loop until the undo manager has closed the group of the event.
+    private func endEvent(_ undo: UndoManager) {
+        let deadline = Date().addingTimeInterval(60)
+        repeat {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        } while undo.groupingLevel > 0 && Date() < deadline
+    }
+
+    // Undone, AppKit selects the text it puts back: the next key erased the name.
+    @Test func undoAndRedoOfAnAcceptanceRestoreTextAndCaret() throws {
+        let count = completionItem("COUNT", .function, insert: "COUNT()", caretOffset: 6)
+        // Before, the item, typed at the caret, after, its caret, and the text after undoing it and typing `n`.
+        let cases: [(String, CompletionItem, String, String, Int, String)] = [
+            ("select ", completionItem("counter"), "cou", "select counter", 14, "select coun"),
+            ("select * from ", completionItem("orders", insert: "`orders`"), "`or", "select * from `orders`", 22, "select * from `orn`"),
+            ("select ", count, "cou", "select COUNT()", 13, "select coun"),
+            ("select * ", completionItem("FROM", .keyword, trailingSpace: true), "fr", "select * FROM ", 14, "select * frn"),
+        ]
+        for (text, item, typed, accepted, caret, retyped) in cases {
+            let (harness, _) = editor(text, [item, completionItem("zzz")])
+            let undo = try #require(harness.textView.undoManager)
+            #expect(undo.groupsByEvent)
+            for character in typed {
+                harness.typeAtCaret(String(character))
+                endEvent(undo)
+            }
+            let (before, caretBefore) = (harness.textView.string, harness.caret)
+            harness.press(insertNewline())
+            endEvent(undo)
+            #expect(harness.textView.string == accepted)
+            #expect(harness.caret == caret)
+            for round in 1...2 {
+                undo.undo()
+                endEvent(undo)
+                #expect(harness.textView.string == before, "undo \(round)")
+                #expect(harness.textView.selectedRange() == NSRange(location: caretBefore, length: 0), "undo \(round) of \(accepted)")
+                undo.redo()
+                endEvent(undo)
+                #expect(harness.textView.string == accepted, "redo \(round)")
+                #expect(harness.textView.selectedRange() == NSRange(location: caret, length: 0), "redo \(round) of \(accepted)")
+            }
+            undo.undo()
+            endEvent(undo)
+            harness.typeAtCaret("n")
+            #expect(harness.textView.string == retyped)
+            endEvent(undo)
+            undo.undo()
+            endEvent(undo)
+            #expect(harness.textView.string == before, "the key typed since is a step of its own")
+        }
+    }
+
+    @Test func undoingAFormatSelectsWhatWasSelected() throws {
+        let harness = EditorHarness("select a, b from t")
+        let undo = try #require(harness.textView.undoManager)
+        harness.placeCaret(9)
+        endEvent(undo)
+        #expect(harness.textView.replace(NSRange(location: 0, length: 18), of: "select a, b from t", with: "SELECT\n  a,\n  b\nFROM t",
+                                         actionName: "Format SQL", selecting: NSRange(location: 4, length: 0)) == .replaced)
+        endEvent(undo)
+        undo.undo()
+        endEvent(undo)
+        #expect(harness.textView.string == "select a, b from t")
+        #expect(harness.textView.selectedRange() == NSRange(location: 9, length: 0), "the next key must not erase the statement")
+        #expect(undo.redoActionName == "Format SQL")
+        undo.redo()
+        endEvent(undo)
+        #expect(harness.textView.selectedRange() == NSRange(location: 4, length: 0))
+        #expect(undo.undoActionName == "Format SQL")
     }
 
     @Test func acceptingReportsOneEdit() {
@@ -893,10 +1057,7 @@ extension CompletionPopupTests {
             harness.textView.undoManager?.removeAllActions()
             harness.window.close()
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while textView != nil || coordinator != nil || completion != nil || panel != nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        _ = try await eventually { textView == nil && coordinator == nil && completion == nil && panel == nil }
         #expect(coordinator == nil)
         #expect(completion == nil)
         #expect(panel == nil)
@@ -911,9 +1072,7 @@ extension CompletionPopupTests {
         let panel = try #require(host.window.childWindows?.first as? CompletionPanel)
         #expect(panel.isVisible)
         controller = nil
-        let deadline = ContinuousClock.now + .seconds(3)
-        while panel.isVisible, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(!panel.isVisible)
+        #expect(try await eventually { !panel.isVisible })
         #expect(host.window.childWindows?.isEmpty ?? true)
     }
 }

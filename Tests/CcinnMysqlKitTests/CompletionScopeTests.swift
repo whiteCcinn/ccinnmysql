@@ -83,7 +83,9 @@ enum CompletionFixture {
         return result
     }
 
-    static func objects(_ kind: ObjectKind, _ names: String...) -> [SchemaSnapshot.ObjectEntry] {
+    static func objects(_ kind: ObjectKind, _ names: String...) -> [SchemaSnapshot.ObjectEntry] { objectList(kind, names) }
+
+    static func objectList(_ kind: ObjectKind, _ names: [String]) -> [SchemaSnapshot.ObjectEntry] {
         names.map { SchemaSnapshot.ObjectEntry(name: $0, kind: kind) }
     }
 
@@ -148,7 +150,7 @@ struct CompletionScopeTests {
 
     @Test func onSeesOnlyTheSourcesBeforeIt() {
         var scope = Self.scope(Make.block(from: [Make.table("orders", at: 0..<5), Make.table("customers", at: 10..<15), Make.table("order_items", at: 30..<35)]))
-        #expect(Self.names(scope.visibleSources(of: 0, before: 20)) == ["orders", "customers"])
+        #expect(Self.names(scope.visibleSources(of: 0) { $0.range.upperBound <= 20 }) == ["orders", "customers"])
     }
 
     // MARK: Common tables
