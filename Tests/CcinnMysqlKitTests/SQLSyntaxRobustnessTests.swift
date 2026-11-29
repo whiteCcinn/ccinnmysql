@@ -160,7 +160,7 @@ struct SQLSyntaxRobustnessTests {
     /// Statements that grow: n → text. Each is parsed, and located at its end and in its middle.
     @Test(arguments: GrowingStatement.allCases)
     func readingStaysLinear(statement: GrowingStatement) async {
-        let growth = await Self.growth(size: 100, factor: 8, make: { statement.text($0) }, run: { (text: String) -> Int in
+        let growth = await measureGrowth(size: 100, factor: 8, make: { statement.text($0) }, run: { (text: String) -> Int in
             let located = Located(text)
             return located.outline.blocks.count + located.positionInMiddle().keywords.count + located.positionAtEnd().keywords.count
         })
@@ -168,23 +168,11 @@ struct SQLSyntaxRobustnessTests {
     }
 
     @Test func locatingInLongListsStaysLinear() async {
-        let inList = await Self.growth(size: 5_000, factor: 4, make: { Located(GrowingStatement.inList.text($0)) }, run: { $0.positionAtEnd() })
+        let inList = await measureGrowth(size: 5_000, factor: 4, make: { Located(GrowingStatement.inList.text($0)) }, run: { $0.positionAtEnd() })
         #expect(inList.isLinear, "\(inList)")
-        let selectList = await Self.growth(size: 2_000, factor: 4, make: { Located(GrowingStatement.selectList.text($0)) },
+        let selectList = await measureGrowth(size: 2_000, factor: 4, make: { Located(GrowingStatement.selectList.text($0)) },
                                            run: { $0.positionInMiddle() })
         #expect(selectList.isLinear, "\(selectList)")
-    }
-
-    /// The growth of `run`, measured again when it is not linear: a busy machine interrupts some runs, while work that is
-    /// quadratic is so every time.
-    private static func growth<Input: Sendable, Output: Sendable>(
-        size: Int, factor: Int, make: @escaping @Sendable (Int) -> Input, run: @escaping @Sendable (Input) -> Output
-    ) async -> Growth {
-        var growth = await measureGrowth(size: size, factor: factor, repeats: 4, make: make, run: run)
-        for _ in 0..<4 where !growth.isLinear {
-            growth = await measureGrowth(size: size, factor: factor, repeats: 8, make: make, run: run)
-        }
-        return growth
     }
 
     enum GrowingStatement: String, CaseIterable, Sendable {
