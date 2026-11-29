@@ -183,7 +183,8 @@ struct CompletionSchemaRequestTests {
         await server.release()
         for task in [running, joined, behindAList] { await task.value }
         #expect(await server.cancelledQueries >= 2, "the server does not go on working for nobody")
-        await harness.store.load(columns: [key("orders")], databases: ["crm"]).value
+        await harness.store.load(columns: [key("orders")], databases: ["mysql"]).value
+        #expect(!harness.listLoads.contains("mysql"), "nothing is asked of a closed connection")
         #expect(harness.columns("shop", "orders") == nil)
         #expect(await server.expiredGates == 0)
     }
