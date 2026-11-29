@@ -117,9 +117,35 @@ struct SyntaxTokens: Sendable {
         guard tokens.indices.contains(index) else { return "" }
         let token = tokens[index]
         guard token.kind == .string else { return lexer.identifierValue(of: token) }
-        let text = lexer.text(of: token)
-        guard let quote = text.first else { return "" }
-        let inner = text.dropFirst()
-        return String(inner.last == quote ? inner.dropLast() : inner)
+        return Self.value(ofString: lexer.text(of: token), backslashEscapes: lexer.backslashEscapes)
+    }
+
+    /// What a quoted string stands for: doubled quotes once, escapes resolved as the server resolves them.
+    private static func value(ofString text: String, backslashEscapes: Bool) -> String {
+        var rest = text.unicodeScalars.makeIterator()
+        guard let quote = rest.next() else { return "" }
+        var value = String.UnicodeScalarView()
+        while let scalar = rest.next() {
+            if scalar == quote {
+                // Doubled, or the end.
+                guard rest.next() == quote else { break }
+                value.append(quote)
+            } else if scalar == "\\", backslashEscapes, let escaped = rest.next() {
+                switch escaped {
+                case "n": value.append("\n")
+                case "t": value.append("\t")
+                case "r": value.append("\r")
+                case "b": value.append("\u{8}")
+                case "0": value.append("\0")
+                case "Z": value.append("\u{1A}")
+                // Kept, for LIKE.
+                case "%", "_": value.append(contentsOf: ["\\", escaped])
+                default: value.append(escaped)
+                }
+            } else {
+                value.append(scalar)
+            }
+        }
+        return String(value)
     }
 }

@@ -33,6 +33,21 @@ struct SQLOutlineTests {
         """)
     }
 
+    /// A string names a column by its value.
+    @Test func stringAliases() {
+        Self.check("""
+        SELECT a AS 'it''s', b 'x "y"', c AS "p""q" FROM t
+          select t -> a:it's, b:x "y", c:p"q
+        SELECT a AS 'it\\'s', b AS 'c\\\\d', c AS 'e\\%f\\_g', d AS 'h\\xi' FROM t
+          select t -> a:it's, b:c\\d, c:e\\%f\\_g, d:hxi
+        """)
+        let lexer = SQLLexer("SELECT a AS 'c\\d', b AS 'it''s'", backslashEscapes: false)
+        let outputs = SQLOutline.parse(tokens: lexer.tokens(), lexer: lexer).blocks[0].outputs
+        #expect(outputs.map(\.alias) == ["c\\d", "it's"])
+        let lines = SQLLexer("SELECT a AS 'b\\nc\\td'")
+        #expect(SQLOutline.parse(tokens: lines.tokens(), lexer: lines).blocks[0].outputs.first?.alias == "b\nc\td")
+    }
+
     @Test func tablesAndAliases() {
         Self.check("""
         SELECT * FROM orders
