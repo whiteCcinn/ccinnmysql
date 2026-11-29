@@ -81,12 +81,46 @@ extension CompletionPopupTests {
     }
 
     @Test func everyKindHasItsIcon() throws {
-        let kinds: [CompletionItem.Kind] = [.snippet, .column, .alias, .table, .view, .routine, .database, .function, .value, .dataType, .keyword]
-        for kind in kinds {
+        for kind in CompletionKindStyle.allKinds {
             let style = CompletionKindStyle(kind)
             #expect(NSImage(systemSymbolName: style.symbolName, accessibilityDescription: nil) != nil, "\(style.symbolName)")
             #expect(!style.name.isEmpty)
         }
+    }
+
+    // Rows on screen are rewritten in place; those scrolled out of view must not come back with the items they had.
+    @Test func rowsScrolledOutOfViewFollowTheList() throws {
+        let panel = panel((0..<60).map { completionItem("old\($0)") })
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        panel.select(59)
+        panel.displayIfNeeded()
+        var list = CompletionList()
+        list.update(items: (0..<40).map { completionItem("new\($0)") }, prefix: "n", selecting: .none)
+        panel.show(list)
+        for index in [0, 5, 20, 39] {
+            panel.select(index)
+            panel.displayIfNeeded()
+            #expect(try row(index, of: panel).accessibilityLabel() == "new\(index), table")
+        }
+        #expect(try table(panel).numberOfRows == 40)
+        list.update(items: (0..<100).map { completionItem("third\($0)") }, prefix: "t", selecting: .first)
+        panel.show(list)
+        for index in 0..<100 {
+            #expect(try row(index, of: panel).accessibilityLabel() == "third\(index), table")
+        }
+    }
+
+    @Test func aPreparedPanelShowsNothingOfItsPreparation() throws {
+        let prepared = CompletionPanel()
+        prepared.prepare()
+        #expect(!prepared.isVisible)
+        #expect(try table(prepared).numberOfRows == 0)
+        var list = CompletionList()
+        list.update(items: [completionItem("orders")], prefix: "", selecting: .first)
+        prepared.show(list, startingOver: true)
+        #expect(labels(prepared).isEmpty, "no footer")
+        #expect(prepared.fittingContentSize == panel([completionItem("orders")]).fittingContentSize)
     }
 
     @Test func rowsSayWhatTheyAre() throws {

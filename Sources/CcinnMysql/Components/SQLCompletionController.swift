@@ -72,6 +72,7 @@ final class SQLCompletionController: SQLTextInputObserver {
     init(host: any SQLCompletionHost) {
         self.host = host
         attach()
+        DispatchQueue.main.async { [weak self] in self?.preparePanel() }
     }
 
     deinit {
@@ -492,6 +493,11 @@ final class SQLCompletionController: SQLTextInputObserver {
         }
         self.panel = panel
         return panel
+    }
+
+    /// Builds the panel ahead of the first list, whose key would pay for it.
+    private func preparePanel() {
+        if panel == nil, host?.completionProvider != nil { makePanel().prepare() }
     }
 
     private func hidePanel() {

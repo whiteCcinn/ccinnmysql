@@ -36,6 +36,17 @@ final class CompletionPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    /// Lays the list out once with a row of every kind: fonts, icons and views are ready when the first list opens.
+    func prepare() {
+        var list = CompletionList()
+        list.update(items: CompletionKindStyle.allKinds.map { CompletionItem(kind: $0, label: "a", insertText: "a", detail: "a", documentation: "a") },
+                    prefix: "", selecting: .first)
+        listView.show(list, startingOver: true)
+        setContentSize(fittingContentSize)
+        listView.layoutSubtreeIfNeeded()
+        listView.reset()
+    }
+
     /// The size the rows ask for; the list scrolls when it gets less.
     var fittingContentSize: NSSize { listView.fittingContentSize }
 
@@ -159,9 +170,19 @@ private final class CompletionListView: NSVisualEffectView, NSTableViewDataSourc
         if startingOver { hasFooter = false }
         if !hasFooter { hasFooter = items.contains { CompletionFooter($0) != nil } }
         needsLayout = true
-        table.reloadData()
+        updateRows()
         select(list.selectedIndex)
         if list.selectedIndex == nil, !items.isEmpty { table.scrollRowToVisible(0) }
+    }
+
+    /// Writes the items into the rows on screen, which costs half of what reloading the table does; rows that come into
+    /// view later ask for theirs.
+    private func updateRows() {
+        if table.numberOfRows != items.count { table.noteNumberOfRowsChanged() }
+        table.enumerateAvailableRowViews { rowView, row in
+            guard items.indices.contains(row), let cell = rowView.view(atColumn: 0) as? CompletionCellView else { return }
+            cell.show(items[row], isSelected: rowView.isSelected)
+        }
     }
 
     func select(_ row: Int?) {
@@ -346,6 +367,8 @@ private final class CompletionRowView: NSTableRowView {
 
 /// How a kind of item is shown.
 struct CompletionKindStyle {
+    static let allKinds: [CompletionItem.Kind] = [.snippet, .column, .alias, .table, .view, .routine, .database, .function, .value, .dataType, .keyword]
+
     let symbolName: String
     let color: NSColor
     /// What VoiceOver calls it.
