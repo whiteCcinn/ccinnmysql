@@ -11,6 +11,8 @@ import MySQLKit
 /// change `version` once; it stops on the first error and is tried again later.
 @MainActor
 final class CompletionSchemaStore {
+    /// How often preparing is repeated because what it was for changed meanwhile; the rest is prepared when first listed.
+    private static let maxPreparations = 3
     /// How often a request checks for schema older than `SchemaCachePolicy.maxAge`.
     private static let staleCheckInterval: TimeInterval = 30
     /// Pause between background queries on servers that open table files for them.
@@ -29,6 +31,9 @@ final class CompletionSchemaStore {
         let task: Task<Void, Never>
     }
 
+    /// Prepares columns in an index (`SchemaIndex.prepareColumns`), off the main actor.
+    typealias Preparation = @Sendable (_ columns: [TableKey: [ColumnInfo]], _ index: SchemaIndex) async -> Void
+
     /// Loads a database's object list (unless `hasList`; `reload`: even then), hands it to `objectsDidLoad` or
     /// `objectsDidFail`, and returns.
     var loadObjectList: @MainActor (_ database: String, _ reload: Bool) async -> Void = { _, _ in }
@@ -38,6 +43,7 @@ final class CompletionSchemaStore {
     private let loader: CompletionSchemaLoader
     private let now: @MainActor () -> Date
     private let pause: @Sendable (Duration) async -> Void
+    private let prepare: Preparation
     private let relationships: CompletionRelationships
     private var isStopped = false
     private var counter: UInt64 = 0
@@ -64,10 +70,12 @@ final class CompletionSchemaStore {
     private var preloadedLists: [String: UInt64] = [:]
 
     init(loader: CompletionSchemaLoader, now: @escaping @MainActor () -> Date = { Date() },
-         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         prepare: @escaping Preparation = { $1.prepareColumns($0) }) {
         self.loader = loader
         self.now = now
         self.pause = pause
+        self.prepare = prepare
         relationships = CompletionRelationships(loader: loader, now: now)
         relationships.didChange = { [weak self] in self?.schemaChanged() }
     }
@@ -126,6 +134,18 @@ final class CompletionSchemaStore {
         relationships.keep(databases: listed)
         schemaChanged()
         refocus()
+    }
+
+    /// A database's list for `objectsDidLoad`, made off the main actor, with the columns already cached prepared in its
+    /// index: those that arrive meanwhile too.
+    func prepareList(of database: String, objects: [DatabaseObject]) async -> CompletionObjectList {
+        let list = await Task.detached(priority: .userInitiated) { CompletionObjectList(database: database, objects: objects) }.value
+        var preparedVersion: UInt64?
+        for _ in 0..<Self.maxPreparations where !isStopped && version != preparedVersion && columns.count(in: database) > 0 {
+            preparedVersion = version
+            await prepare(columns.columns, in: [list.index])
+        }
+        return list
     }
 
     func objectsDidLoad(_ objects: CompletionObjectList) {
@@ -237,7 +257,7 @@ final class CompletionSchemaStore {
                 let answer = try await loader.columns(database, tables)
                 found.merge(byKey(answer, in: database)) { (first: [ColumnInfo], _: [ColumnInfo]) -> [ColumnInfo] in first }
             }
-            publish(found, asked: keys, startedAt: epoch)
+            await prepareAndPublish(found, asked: keys, startedAt: epoch)
         } catch {
             guard !isStopped, !error.isCancellation else { return }
             columns.recordFailure(keys, startedAt: epoch, now: now())
@@ -260,9 +280,37 @@ final class CompletionSchemaStore {
         return SchemaColumnCache.byKey(answer, database: database) { index?.object(named: $0)?.name }
     }
 
+    /// Prepares loaded columns in the indexes that list them, then publishes them. A list that loads meanwhile brings an
+    /// index that has not seen them.
+    private func prepareAndPublish(_ found: [TableKey: [ColumnInfo]], asked: [TableKey], startedAt epoch: UInt64) async {
+        var prepared: [SchemaIndex] = []
+        for _ in 0..<Self.maxPreparations where !isStopped {
+            let pending = indexes(listing: found).filter { (index: SchemaIndex) -> Bool in !prepared.contains { $0 === index } }
+            guard !pending.isEmpty else { break }
+            await prepare(found, in: pending)
+            prepared += pending
+        }
+        publish(found, asked: asked, startedAt: epoch)
+    }
+
+    private func indexes(listing found: [TableKey: [ColumnInfo]]) -> [SchemaIndex] {
+        let databases = Set(found.keys.map(\.database))
+        return databases.flatMap { databaseSpellings[$0] ?? [] }.compactMap { lists[$0]?.objects.index }
+    }
+
+    private func prepare(_ columns: [TableKey: [ColumnInfo]], in indexes: [SchemaIndex]) async {
+        let prepare = prepare
+        // A background batch's with the background load's priority.
+        await Task.detached(priority: Task.currentPriority) {
+            for index in indexes { await prepare(columns, index) }
+        }.value
+    }
+
     private func publish(_ found: [TableKey: [ColumnInfo]], asked: [TableKey], startedAt epoch: UInt64) {
         guard !isStopped else { return }
-        // The cached snapshot shares the columns: dropped first, storing into them need not copy them.
+        // The cached snapshot is one holder of the dictionary of columns. Others may remain, and the write below then
+        // copies the dictionary, not the lists in it (some 0.02 ms for 2,000 tables): an index keeps the one of the last
+        // request that named no table, and a request or a preparation in flight its own.
         cachedSnapshot = nil
         if columns.store(found, asked: asked, startedAt: epoch, now: now()) { schemaChanged() }
     }
@@ -406,7 +454,7 @@ final class CompletionSchemaStore {
         let keys = Array(Set(tables.map { TableKey(database: database, table: $0) }))
         let epoch = columns.epoch
         let answer = try await loader.columns(database, spellings)
-        publish(byKey(answer, in: database), asked: keys, startedAt: epoch)
+        await prepareAndPublish(byKey(answer, in: database), asked: keys, startedAt: epoch)
     }
 
     /// The tables to read foreign keys of; `nil` for all. A large database on a server that opens every table's file for
