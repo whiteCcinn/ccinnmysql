@@ -38,8 +38,19 @@ public struct AcceptedNames: Sendable {
         uses = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
     }
 
-    func points(now: Date) -> [String: Double] {
-        uses.mapValues { (use: Use) -> Double in use.points * CompletionUsageBuilder.decay(from: use.at, to: now) }
+    /// What each name counts at `now`.
+    func counts(now: Date) -> [String: Int] {
+        uses.compactMapValues { (use: Use) -> Int? in
+            CompletionUsageBuilder.count(use.points * CompletionUsageBuilder.decay(from: use.at, to: now))
+        }
+    }
+}
+
+extension CompletionUsage {
+    public func adding(_ accepted: AcceptedNames, now: Date) -> CompletionUsage {
+        let added = accepted.counts(now: now)
+        guard !added.isEmpty else { return self }
+        return CompletionUsage(counts: counts.merging(added) { (left: Int, right: Int) -> Int in left + right })
     }
 }
 
@@ -54,8 +65,8 @@ public enum CompletionUsageBuilder {
     static let maxNames = 20_000
 
     /// `history` newest first. Reads its latest `maxStatements` entries: not for the main actor.
-    public static func usage(history: [QueryHistoryEntry], accepted: AcceptedNames = AcceptedNames(), now: Date) -> CompletionUsage {
-        var points = accepted.points(now: now)
+    public static func usage(history: [QueryHistoryEntry], now: Date) -> CompletionUsage {
+        var points: [String: Double] = [:]
         for entry in history.prefix(maxStatements) where entry.succeeded {
             let value: Double = Double(pointsPerUse) * decay(from: entry.executedAt, to: now)
             guard value >= 1 else { continue }
@@ -67,10 +78,13 @@ public enum CompletionUsageBuilder {
                 }
             }
         }
-        return CompletionUsage(counts: points.compactMapValues { (value: Double) -> Int? in
-            let count = Int(exactly: value.rounded(.down)) ?? 0
-            return count > 0 ? count : nil
-        })
+        return CompletionUsage(counts: points.compactMapValues(count))
+    }
+
+    /// Whole points; `nil` for less than one.
+    static func count(_ points: Double) -> Int? {
+        let count = Int(exactly: points.rounded(.down)) ?? 0
+        return count > 0 ? count : nil
     }
 
     /// 1 now, 0.5 after a `halfLife`; a date in the future counts as now.

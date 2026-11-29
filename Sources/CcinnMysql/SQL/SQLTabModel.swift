@@ -144,7 +144,9 @@ final class SQLTabModel {
         }
     }
     var selection = NSRange(location: 0, length: 0)
-    private(set) var database: String?
+    private(set) var database: String? {
+        didSet { if database != oldValue { workspace.completionContextDidChange() } }
+    }
     private(set) var isInTransaction = false
     var outcomes: [StatementOutcome] = []
     var selectedOutcomeID: UUID?
@@ -562,6 +564,7 @@ final class SQLTabModel {
         }
         outcome.isRunning = false
         await workspace.history.append(historyEntry)
+        workspace.completionUsage.historyDidChange()
         await refreshLexingMode(after: sql)
         return outcome.errorMessage == nil
     }
@@ -687,29 +690,22 @@ final class SQLTabModel {
 
     // MARK: Completion
 
-    /// Delivers what the cached schema allows at once, then again once missing object lists and columns have loaded.
-    /// Schema older than `SchemaCachePolicy.maxAge` reloads in the background for the next request.
+    /// Answers the editor's completion requests (see `SQLCompletionSource`). Nothing is delivered for one made by typing
+    /// when the user turned that off.
     func completions(for request: CompletionRequest, deliver: @escaping @MainActor (CompletionResult) -> Void) -> Task<Void, Never>? {
-        Task {
-            let database = self.database
-            let version = workspace.completionSchemaVersion
-            let first = await Self.complete(request, schema: workspace.completionSnapshot(currentDatabase: database))
-            guard !Task.isCancelled else { return }
-            deliver(first)
-            workspace.refreshStaleSchema(databases: [database].compactMap { $0 } + first.missingDatabases)
-            guard first.needsMoreSchema else { return }
-            await workspace.ensureSchema(columns: first.missingColumns, databases: first.missingDatabases)
-            guard !Task.isCancelled, workspace.completionSchemaVersion != version else { return }
-            deliver(await Self.complete(request, schema: workspace.completionSnapshot(currentDatabase: database)))
-        }
+        let preferences = CompletionPreferences.current
+        guard request.invocation > 0 || preferences.suggestsWhileTyping else { return nil }
+        let options = preferences.options(lexingMode: effectiveLexingMode, usage: workspace.completionUsage.usage)
+        return completionSource.complete(request, in: database, options: options, deliver: deliver)
     }
 
-    /// Runs the (pure) completion engine off the main actor.
-    private nonisolated static func complete(_ request: CompletionRequest, schema: SchemaSnapshot) async -> CompletionResult {
-        await Task.detached(priority: .userInitiated) {
-            CompletionEngine.complete(request, schema: schema)
-        }.value
+    /// The editor inserted `item` from a completion list.
+    func completionAccepted(_ item: CompletionItem) {
+        workspace.completionUsage.accepted(item)
+        completionSource.accepted(item, in: database)
     }
+
+    private var completionSource: SQLCompletionSource { SQLCompletionSource(schema: workspace.completionSchema) }
 
     // MARK: Export
 

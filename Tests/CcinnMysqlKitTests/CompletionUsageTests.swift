@@ -57,18 +57,26 @@ struct CompletionUsageTests {
         var accepted = AcceptedNames()
         accepted.record("Customers", at: now)
         accepted.record("shop.order_items", at: now)
-        let usage = CompletionUsageBuilder.usage(history: [], accepted: accepted, now: now)
+        let usage = CompletionUsage.none.adding(accepted, now: now)
         #expect(usage.weight(of: "customers") == CompletionUsageBuilder.pointsPerUse)
         #expect(usage.weight(of: "order_items") == CompletionUsageBuilder.pointsPerUse, "a qualified name counts for the name itself")
-        let later = CompletionUsageBuilder.usage(history: [], accepted: accepted, now: now.addingTimeInterval(400 * 86_400))
+        let later = CompletionUsage.none.adding(accepted, now: now.addingTimeInterval(400 * 86_400))
         #expect(later.weight(of: "customers") == 0)
+    }
+
+    @Test func acceptedNamesAddToTheHistory() {
+        var accepted = AcceptedNames()
+        accepted.record("orders", at: now)
+        let history = CompletionUsageBuilder.usage(history: [entry("SELECT * FROM orders")], now: now)
+        #expect(history.adding(accepted, now: now).weight(of: "orders") == 2 * CompletionUsageBuilder.pointsPerUse)
+        #expect(history.adding(AcceptedNames(), now: now) == history)
     }
 
     @Test func acceptedNamesStayBounded() {
         var accepted = AcceptedNames()
         for index in 0..<(AcceptedNames.limit * 3) { accepted.record("n\(index)", at: now.addingTimeInterval(Double(index))) }
         #expect(accepted.count <= AcceptedNames.limit)
-        let usage = CompletionUsageBuilder.usage(history: [], accepted: accepted, now: now.addingTimeInterval(Double(AcceptedNames.limit * 3)))
+        let usage = CompletionUsage.none.adding(accepted, now: now.addingTimeInterval(Double(AcceptedNames.limit * 3)))
         #expect(usage.weight(of: "n\(AcceptedNames.limit * 3 - 1)") > 0, "the latest are kept")
     }
 

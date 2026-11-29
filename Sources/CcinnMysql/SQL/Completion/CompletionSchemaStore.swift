@@ -29,7 +29,7 @@ final class CompletionSchemaStore {
         let task: Task<Void, Never>
     }
 
-    /// Loads a database's object list (`reload`: even if it is loaded), hands it to `objectsDidLoad` or
+    /// Loads a database's object list (unless `hasList`; `reload`: even then), hands it to `objectsDidLoad` or
     /// `objectsDidFail`, and returns.
     var loadObjectList: @MainActor (_ database: String, _ reload: Bool) async -> Void = { _, _ in }
     /// Changes whenever a snapshot would.
@@ -181,9 +181,13 @@ final class CompletionSchemaStore {
         }
     }
 
-    /// Loads the columns of a table about to be used: it was just accepted in a completion list.
-    func prefetch(table: String, in database: String) {
-        load(columns: [TableKey(database: database, table: table)], databases: [])
+    func hasList(of database: String) -> Bool { lists[database] != nil }
+
+    /// Whether a loaded object list has that table or view.
+    func lists(_ key: TableKey) -> Bool {
+        (databaseSpellings[key.database] ?? []).contains { (database: String) -> Bool in
+            lists[database]?.objects.index.object(named: key.table) != nil
+        }
     }
 
     private func startColumnLoads(_ keys: [TableKey]) -> [Task<Void, Never>] {

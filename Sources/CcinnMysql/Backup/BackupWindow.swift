@@ -387,6 +387,10 @@ private struct BackupPreview: View {
         case "autoLimit": "Automatic LIMIT"
         case "sqlFormatKeywordCase": "Format SQL: keyword case"
         case "sqlFormatIndent": "Format SQL: indent"
+        case CompletionPreferences.Key.whileTyping: "SQL completion: suggest while typing"
+        case CompletionPreferences.Key.keywordCase: "SQL completion: keywords"
+        case CompletionPreferences.Key.qualification: "SQL completion: qualify columns"
+        case CompletionPreferences.Key.tableAliases: "SQL completion: add table aliases"
         case "updates.automaticallyCheck": "Check for updates automatically"
         default: key
         }
