@@ -14,6 +14,9 @@ struct SourceList {
     /// What the joins read so far still need, innermost last.
     fileprivate var conditions: [JoinNeed] = []
 
+    // Not the memberwise one: before Swift 6.4 `conditions` makes that fileprivate.
+    init(followers: [String]) { self.followers = followers }
+
     /// After LEFT JOIN nothing but its condition, or another join inside it, can follow.
     fileprivate var lacksCondition: Bool { conditions.contains(.condition) }
 }

@@ -253,6 +253,12 @@ struct SQLEditor: NSViewRepresentable {
             }
         }
 
+        /// The object `text` is, which `text as NSString` yields for every later use of the same string. Not inlined: an
+        /// optimised build takes bridging the text view's string to a String and back for nothing, and keeps the text
+        /// view's own, changing string: then it is never the object the binding hands back.
+        @inline(never)
+        private static func object(of text: String) -> NSString { text as NSString }
+
         /// Whether the text view holds exactly `text`. Comparing costs the length of the text, so it is done once for a
         /// string: the one the editor wrote to the binding comes back with every update.
         private func shows(_ text: String, in storage: NSTextStorage) -> Bool {
@@ -283,7 +289,7 @@ struct SQLEditor: NSViewRepresentable {
             // Before the text: the model adjusts its diagnostics for exactly these edits.
             parent.onEdit?(edits)
             let text = textView.string
-            shownText = text as NSString
+            shownText = Self.object(of: text)
             parent.text = text
             textChanged()
             completion.didEdit(edits)
