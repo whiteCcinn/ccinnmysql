@@ -563,7 +563,7 @@ struct CompletionPopupTests {
     // Review #7: every request lexed the whole script; the engine now gets the statement at the cursor.
     @Test func onlyTheStatementAtTheCursorGoesToTheEngine() async throws {
         let script = String(repeating: "SELECT 1;\n", count: 500)
-        let harness = EditorHarness(script + "select * from ", completionSchema: Self.schema)
+        let harness = EditorHarness(script + "select * from ", completionSchema: Self.schema, scrolls: true)
         harness.typeAtEnd("crm_p")
         #expect(try await harness.shownCompletions() == ["crm_pipeline"])
         #expect(harness.completionRequests.texts.allSatisfy { ($0 as NSString).length < 100 }, "\(harness.completionRequests.texts.map(\.count))")
