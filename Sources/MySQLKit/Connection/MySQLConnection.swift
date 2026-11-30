@@ -94,10 +94,14 @@ public actor MySQLConnection {
         let endpoint = configuration.endpoint
         let seconds = Int(configuration.connectTimeout.rounded())
         let unresponsive = "If the server does support TLS 1.2, it is not responding (overloaded or out of memory) — try again later."
-        if configuration.tls.allowLegacyProtocols {
-            return MySQLError(.tls, "The TLS handshake with \(endpoint) did not complete within \(seconds) s. The server most likely offers no protocol or cipher this Mac accepts: use an SSH tunnel, or set TLS to Disabled for this connection. \(unresponsive)")
-        }
-        return MySQLError(.tls, "The TLS handshake with \(endpoint) did not complete within \(seconds) s. The usual cause is a server that only speaks TLS 1.0/1.1 (old MySQL 5.6/5.7 builds with yaSSL): enable “Allow TLS 1.0 / 1.1” for this connection, connect through an SSH tunnel, or set TLS to Disabled. \(unresponsive)")
+        return MySQLError(.tls, "The TLS handshake with \(endpoint) did not complete within \(seconds) s. \(tlsAdvice(allowsLegacy: configuration.tls.allowLegacyProtocols)) \(unresponsive)")
+    }
+
+    /// What to do about a server whose TLS does not go together with this Mac's.
+    static func tlsAdvice(allowsLegacy: Bool) -> String {
+        allowsLegacy
+            ? "The server most likely offers no protocol or cipher this Mac accepts: use an SSH tunnel, or set TLS to Disabled for this connection."
+            : "The usual cause is a server that only speaks TLS 1.0/1.1 (old MySQL 5.6/5.7 builds with yaSSL): enable “Allow TLS 1.0 / 1.1” for this connection, connect through an SSH tunnel, or set TLS to Disabled."
     }
 
     private static func connectOnce(_ configuration: ConnectionConfiguration, transportFactory: TransportFactory) async throws -> MySQLConnection {

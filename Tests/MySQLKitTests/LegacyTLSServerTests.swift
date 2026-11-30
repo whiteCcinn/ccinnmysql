@@ -3,7 +3,7 @@ import Testing
 @testable import MySQLKit
 
 /// A MySQL-protocol server whose TLS stack only speaks TLS 1.0 (like old yaSSL builds of MySQL 5.6/5.7),
-/// run with the system Python (LibreSSL) so the real `URLSessionStreamTask` TLS path is exercised.
+/// run with the system Python (LibreSSL) so the real TLS path is exercised.
 @Suite("TLS 1.0-only servers", .enabled(if: LegacyTLSServer.isAvailable), .serialized)
 struct LegacyTLSServerTests {
     @Test func withoutTheLegacyToggleTheErrorNamesTheCause() async throws {
@@ -15,9 +15,8 @@ struct LegacyTLSServerTests {
             await #expect { _ = try await MySQLConnection.connect(configuration) } throws: { error in
                 guard let error = error as? MySQLError else { return false }
                 return error.kind == .tls && error.message.contains("TLS 1.0/1.1") && error.message.contains("SSH tunnel")
-                    && error.message.contains("within 3 s") && error.message.contains("not responding")
             }
-            // The 3 s deadline fired instead of a hang; the bound leaves room for a busy CI runner.
+            // Told by the failed handshake; the bound leaves room for a busy CI runner.
             #expect(ContinuousClock.now - started < .seconds(20))
         }
         #expect(await server.stop() == 0, "credentials never travel in plaintext, not even in preferred mode")

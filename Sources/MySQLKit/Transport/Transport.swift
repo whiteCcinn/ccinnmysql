@@ -24,12 +24,15 @@ public protocol ByteTransport: AnyObject, Sendable {
     /// Upgrades the same stream to TLS (design D1). Bytes sent afterwards are encrypted; errors of the
     /// TLS handshake surface on the next `send`/`receive` as `MySQLError.Kind.tls`.
     func startTLS(_ options: TLSOptions) throws
+    /// The same stream goes on without TLS.
+    func continueInPlaintext() throws
     /// TLS was started on this stream and the handshake has not produced any data yet.
     var tlsHandshakePending: Bool { get }
 }
 
 extension ByteTransport {
     public var tlsHandshakePending: Bool { false }
+    public func continueInPlaintext() throws {}
 }
 
 public struct TransportOptions: Sendable, Equatable {
@@ -47,8 +50,8 @@ public struct TransportOptions: Sendable, Equatable {
 public typealias TransportFactory = @Sendable (Endpoint, TransportOptions) async throws -> any ByteTransport
 
 public enum Transports {
-    /// TCP via `URLSessionStreamTask`, upgradable to TLS in place.
+    /// TCP via `NWConnection`, upgradable to TLS in place.
     public static let network: TransportFactory = { endpoint, options in
-        try StreamTaskTransport.connect(to: endpoint, options: options, legacyTLS: options.allowLegacyTLS)
+        try NetworkTransport.connect(to: endpoint, options: options)
     }
 }

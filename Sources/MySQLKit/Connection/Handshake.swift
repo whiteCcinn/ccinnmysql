@@ -46,9 +46,15 @@ enum Handshake {
         }
         let useTLS = tlsMode != .disabled && serverOffersTLS
         if useTLS {
+            // Bytes sent before TLS must never be taken for bytes that came through it.
+            guard channel.framer.bufferedByteCount == 0 else {
+                throw MySQLError(.protocolViolation, "\(configuration.endpoint) sent data between its greeting and TLS; the connection was not used")
+            }
             capabilities.insert(.ssl)
             try await channel.write(SSLRequest(capabilities: capabilities).encode())
             try transport.startTLS(configuration.tls)
+        } else {
+            try transport.continueInPlaintext()
         }
 
         var auth = AuthExchange(configuration: configuration, isSecure: useTLS, nonce: greeting.scramble)
