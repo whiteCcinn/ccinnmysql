@@ -143,15 +143,20 @@ struct SessionRegressionTests {
 @Suite("Cancelled connects")
 struct CancelledConnectTests {
     @Test func preCancelledNetworkConnectFailsFast() async throws {
-        let started = ContinuousClock.now
-        let task = Task {
+        let task = Task { () -> (kind: MySQLError.Kind?, took: Duration) in
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await Transports.network(Endpoint(host: "127.0.0.1", port: 9), TransportOptions(connectTimeout: 30))
+            // Measured in here: on a busy CI runner the task itself waits half a minute for a thread.
+            let started = ContinuousClock.now
+            do {
+                _ = try await Transports.network(Endpoint(host: "127.0.0.1", port: 9), TransportOptions(connectTimeout: 30))
+                return (nil, ContinuousClock.now - started)
+            } catch {
+                return ((error as? MySQLError)?.kind, ContinuousClock.now - started)
+            }
         }
-        await #expect { _ = try await task.value } throws: { ($0 as? MySQLError)?.kind == .cancelled }
-        // A cancelled connect must not wait for the 30 s connect timeout. Generous bound, still below it: on a busy CI
-        // runner the task itself can wait seconds for a thread.
-        #expect(ContinuousClock.now - started < .seconds(25))
+        let (kind, took) = await task.value
+        #expect(kind == .cancelled)
+        #expect(took < .seconds(25), "a cancelled connect does not wait for the connect timeout")
     }
 
     @Test func cancelledCheckoutReservesNoSlot() async throws {
