@@ -30,12 +30,21 @@ private func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(
 /// Serves canned responses by URL; downloads are written to a temporary file.
 private final class FakeUpdateClient: UpdateHTTPClient, @unchecked Sendable {
     private let lock = NSLock()
-    private var responses: [String: (status: Int, body: Data)] = [:]
+    private struct Canned {
+        let status: Int
+        let body: Data
+        let finalURL: String?
+        let length: Int?
+    }
+
+    private var responses: [String: Canned] = [:]
     private var downloads: [String: Data] = [:]
     private(set) var requests: [URLRequest] = []
 
-    func respond(_ url: String, status: Int = 200, body: Data) {
-        lock.withLock { responses[url] = (status, body) }
+    /// - Parameter finalURL: where redirects led, if anywhere.
+    /// - Parameter length: the `Content-Length` a HEAD request is told.
+    func respond(_ url: String, status: Int = 200, body: Data = Data(), finalURL: String? = nil, length: Int? = nil) {
+        lock.withLock { responses[url] = Canned(status: status, body: body, finalURL: finalURL, length: length) }
     }
 
     func serve(_ url: String, file: Data) {
@@ -44,13 +53,15 @@ private final class FakeUpdateClient: UpdateHTTPClient, @unchecked Sendable {
 
     func get(_ request: URLRequest, maxBytes: Int) async throws -> (Data, HTTPURLResponse) {
         let url = request.url?.absoluteString ?? ""
-        let canned = lock.withLock { () -> (status: Int, body: Data)? in
+        let canned = lock.withLock { () -> Canned? in
             requests.append(request)
             return responses[url]
         }
         guard let canned else { throw URLError(.cannotFindHost) }
         guard canned.body.count <= maxBytes else { throw UpdateError(.invalidResponse, "too large") }
-        let response = HTTPURLResponse(url: request.url ?? URL(fileURLWithPath: "/"), statusCode: canned.status, httpVersion: nil, headerFields: nil)
+        let finalURL = canned.finalURL.flatMap(URL.init(string:)) ?? request.url ?? URL(fileURLWithPath: "/")
+        let headers = canned.length.map { ["Content-Length": String($0)] }
+        let response = HTTPURLResponse(url: finalURL, statusCode: canned.status, httpVersion: nil, headerFields: headers)
         return (canned.body, response ?? HTTPURLResponse())
     }
 
@@ -291,6 +302,84 @@ struct UpdateCheckerTests {
     @Test func networkFailuresAreReported() async throws {
         let client = FakeUpdateClient()
         await #expect { _ = try await checker(client).check() } throws: { ($0 as? UpdateError)?.kind == .network }
+    }
+
+    // MARK: Without the API (its limit is shared by everyone behind one address)
+
+    private let latest = "https://github.com/whiteCcinn/ccinnmysql/releases/latest"
+    private let files = "https://github.com/whiteCcinn/ccinnmysql/releases/download/v1.2.0/"
+
+    /// GitHub as a refused address sees it: no API, but the release's own links.
+    private func refusedClient(status: Int = 403, tag: String = "v1.2.0", sums: String? = nil, size: Int? = 11) -> FakeUpdateClient {
+        let client = FakeUpdateClient()
+        client.respond(api, status: status, body: Data("{}".utf8))
+        client.respond(latest, finalURL: "https://github.com/whiteCcinn/ccinnmysql/releases/tag/\(tag)")
+        let hash = String(repeating: "a", count: 64)
+        client.respond(files + "SHA256SUMS.txt", body: Data((sums ?? "\(hash)  CcinnMysql-1.2.0-macOS.zip\n\(hash)  CcinnMysql-1.2.0.dmg\n").utf8))
+        if let size { client.respond(files + "CcinnMysql-1.2.0.dmg", finalURL: "https://release-assets.githubusercontent.com/x", length: size) }
+        return client
+    }
+
+    @Test(arguments: [403, 429, 500])
+    func aRefusedAPIStillFindsTheRelease(status: Int) async throws {
+        let client = refusedClient(status: status)
+        guard case let .available(release) = try await checker(client).check() else { Issue.record("expected available"); return }
+        #expect(release.version.description == "1.2.0")
+        #expect(release.tag == "v1.2.0")
+        #expect(release.pageURL.absoluteString == "https://github.com/whiteCcinn/ccinnmysql/releases/tag/v1.2.0")
+        #expect(release.diskImage == ReleaseAsset(name: "CcinnMysql-1.2.0.dmg", url: try #require(URL(string: files + "CcinnMysql-1.2.0.dmg")), size: 11))
+        #expect(release.checksums?.url.absoluteString == files + "SHA256SUMS.txt")
+        #expect(!release.notes.isEmpty, "says where the notes are")
+        let asked = client.requests.filter { $0.url?.host == "github.com" }
+        #expect(asked.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == "CcinnMysql/1.1.0" && $0.value(forHTTPHeaderField: "Authorization") == nil })
+        #expect(asked.first?.httpMethod == "HEAD" && asked.last?.httpMethod == "HEAD", "pages and disk images are not fetched")
+    }
+
+    @Test func aRefusedAPIStillSaysUpToDate() async throws {
+        let client = refusedClient()
+        guard case let .upToDate(release) = try await checker(client, current: "1.2.0").check() else { Issue.record("expected up to date"); return }
+        #expect(release.version.description == "1.2.0")
+        #expect(client.requests.count == 2, "files are looked at only for a newer release")
+    }
+
+    @Test func aRefusedAPIWithoutAnyRelease() async throws {
+        let client = refusedClient()
+        client.respond(latest, finalURL: "https://github.com/whiteCcinn/ccinnmysql/releases")
+        #expect(try await checker(client).check() == .noReleases)
+    }
+
+    /// A release that cannot be downloaded from here is still announced; its page is offered.
+    @Test func aReleaseWithoutKnownFilesIsAnnounced() async throws {
+        let hash = String(repeating: "a", count: 64)
+        let clients = [refusedClient(sums: ""), refusedClient(sums: "\(hash)  ../evil.dmg\n"), refusedClient(sums: "\(hash)  a%2Fb.dmg\n"), refusedClient(size: nil),
+                       refusedClient(size: 0), refusedClient(size: Int(ReleaseInfo.maxDiskImageBytes) + 1)]
+        for client in clients {
+            guard case let .available(release) = try await checker(client).check() else { Issue.record("expected available"); return }
+            #expect(release.version.description == "1.2.0")
+            #expect(release.diskImage == nil)
+        }
+    }
+
+    /// A sign-in page, another repository or an odd tag is no release; the API's refusal is what is reported.
+    @Test(arguments: [
+        "https://login.example/?to=releases", "http://github.com/whiteCcinn/ccinnmysql/releases/tag/v9.0.0",
+        "https://github.com/someone/ccinnmysql/releases/tag/v9.0.0", "https://github.com/whiteCcinn/ccinnmysql/releases/tag/nightly",
+        "https://github.com/whiteCcinn/ccinnmysql/releases/tag/v9.0.0/x", "https://github.com/whiteCcinn/ccinnmysql/releases/tag/%20v9.0.0",
+        "https://github.com/whiteCcinn/ccinnmysql/releases/tag/", "https://github.com/login?return_to=x",
+        "https://user@github.com/whiteCcinn/ccinnmysql/releases/tag/v9.0.0",
+    ])
+    func otherAnswersAreNotReleases(finalURL: String) async throws {
+        let client = refusedClient()
+        client.respond(latest, finalURL: finalURL)
+        await #expect { _ = try await checker(client).check() } throws: { ($0 as? UpdateError)?.kind == .rateLimited }
+    }
+
+    @Test func aRefusedLinkReportsTheAPIsReason() async throws {
+        for status in [403, 429, 500] {
+            let client = refusedClient()
+            client.respond(latest, status: status)
+            await #expect { _ = try await checker(client).check() } throws: { ($0 as? UpdateError)?.kind == .rateLimited }
+        }
     }
 }
 

@@ -87,8 +87,8 @@ public actor MySQLConnection {
         try await connectOnce(configuration, transportFactory: transportFactory)
     }
 
-    /// A TLS handshake that never completes (the system TLS stack rejected the server's protocol version, e.g. a
-    /// TLS 1.0-only yaSSL build) surfaces as a stalled read; explain the likely cause and the ways out.
+    /// A TLS handshake that never ends: a server that stops answering once it has been offered TLS (some builds that
+    /// know only TLS 1.0 do). Explains the likely cause and the ways out.
     static func tlsStallError(_ configuration: ConnectionConfiguration) -> MySQLError {
         // A stall cannot be told apart from a server that is alive but not answering, so say both.
         let endpoint = configuration.endpoint

@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format is based on
 - **Pressing Refresh several times in a row crashed the app**, and so could anything else that gives up a connection while the server is being read: Stop, closing a tab or a window, a timeout. A cancelled `URLSessionStreamTask` writes the time into memory it no longer owns, so the crash came a moment later and anywhere. Connections now use Network.framework, which can be cancelled at any time. Earlier versions had this too.
 - A TLS handshake the server ends (an old server without TLS 1.2, a reset) is reported at once with its reason, instead of after the connect timeout.
 - Bytes a server sends between its greeting and TLS are refused before anything is sent: they could not be told from bytes that came through TLS.
+- **The update check works where GitHub's API refuses it.** The API allows 60 anonymous requests an hour per address, which a shared proxy or office address has used up; the check then said nothing and waited a day. It now finds the release through its public link, downloads are verified as before, and a check without an answer is repeated after an hour.
 
 ## [1.8.0] - 2026-11-30
 

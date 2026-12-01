@@ -4,7 +4,8 @@ import os
 
 /// HTTP access for update checks, injectable for tests.
 public protocol UpdateHTTPClient: Sendable {
-    /// Fetches a small response; fails if the body would exceed `maxBytes`.
+    /// Fetches a small response; fails if the body would exceed `maxBytes`. The answer to a HEAD request has no body, and
+    /// its length is that of the file; the response's URL is where redirects led.
     func get(_ request: URLRequest, maxBytes: Int) async throws -> (Data, HTTPURLResponse)
     /// Downloads a file to a new temporary location and returns it; fails if it grows beyond `expectedBytes`.
     func download(_ url: URL, expectedBytes: Int64, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
@@ -35,16 +36,39 @@ public struct UpdateChecker: Sendable {
         self.product = product
     }
 
+    /// Asks the API (which also has the notes), and, when it gives no answer, the release's public links.
     public func check() async throws -> UpdateCheckResult {
+        let refusal: UpdateError
+        do {
+            return try await askAPI()
+        } catch let error as UpdateError where error.kind != .cancelled {
+            refusal = error
+        }
+        do {
+            let lookup = ReleaseLinkLookup(repository: repository, client: client, userAgent: userAgent)
+            guard let release = try await lookup.latestRelease(newerThan: currentVersion) else { return .noReleases }
+            return result(release)
+        } catch let error as UpdateError where error.kind != .cancelled {
+            throw refusal // The first reason is the one that explains it.
+        }
+    }
+
+    private var userAgent: String { "\(product)/\(currentVersion)" }
+
+    private func result(_ release: ReleaseInfo) -> UpdateCheckResult {
+        release.version > currentVersion ? .available(release) : .upToDate(release)
+    }
+
+    private func askAPI() async throws -> UpdateCheckResult {
         var request = URLRequest(url: ProjectLinks(repository).latestReleaseAPI, cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: Self.timeout)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        request.setValue("\(product)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let (data, response) = try await UpdateErrors.mapped("GitHub") { try await client.get(request, maxBytes: Self.maxResponseBytes) }
         switch response.statusCode {
         case 200:
-            break
+            return result(try ReleaseInfo.decode(data, repository: repository))
         case 404:
             return .noReleases
         case 403, 429:
@@ -52,8 +76,6 @@ public struct UpdateChecker: Sendable {
         default:
             throw UpdateError(.invalidResponse, "GitHub answered with status \(response.statusCode).")
         }
-        let release = try ReleaseInfo.decode(data, repository: repository)
-        return release.version > currentVersion ? .available(release) : .upToDate(release)
     }
 }
 
@@ -195,6 +217,7 @@ public final class URLSessionUpdateClient: UpdateHTTPClient {
     public func get(_ request: URLRequest, maxBytes: Int) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw UpdateError(.invalidResponse, "Not an HTTP response.") }
+        if request.httpMethod == "HEAD" { return (Data(), http) }
         if http.expectedContentLength > Int64(maxBytes) { throw UpdateError(.invalidResponse, "The response is too large.") }
         var data = Data()
         data.reserveCapacity(min(maxBytes, max(0, Int(clamping: http.expectedContentLength))))

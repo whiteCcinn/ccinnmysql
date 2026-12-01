@@ -182,7 +182,7 @@ public enum UpdateSchedule {
         return elapsed < 0 || elapsed >= interval
     }
 
-    /// A failed attempt (no network) is not a completed check: it is retried after this delay.
+    /// A failed attempt (no network, refused) is not a completed check: it is retried after this delay.
     public static let retryAfterFailure: TimeInterval = 3_600
 
     /// Due as above, and at least an hour after a failed attempt (review F4).

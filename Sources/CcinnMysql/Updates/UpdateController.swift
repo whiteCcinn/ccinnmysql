@@ -40,7 +40,7 @@ final class UpdateController {
     /// Whether the check in flight is a silent automatic one. A manual request while it runs makes it
     /// manual, so its result is always shown (review F1).
     private var inFlightIsAutomatic = false
-    /// The last attempt that failed for lack of network; retried after an hour (review F4). Memory only.
+    /// The last attempt that brought no answer, for whatever reason; retried after an hour (review F4). Memory only.
     private var lastFailure: Date?
     private let log = Logger(subsystem: "io.github.whiteccinn.\(AppInfo.repository.name.lowercased())", category: "updates")
 
@@ -101,8 +101,8 @@ final class UpdateController {
             phase = .idle
             return
         }
-        if case .failure(let error) = outcome, error.kind == .network {
-            lastFailure = Date() // No answer from GitHub: not a completed check.
+        if case .failure = outcome {
+            lastFailure = Date() // No answer about the latest version (offline, refused): not a completed check.
         } else {
             lastFailure = nil
             recordCheck()
@@ -150,14 +150,14 @@ final class UpdateController {
         }
     }
 
-    private func checkIfDue() {
+    func checkIfDue(now: Date = Date()) {
         // Any settled state may be refreshed (closing the window with its close button leaves the last
         // result in place); never while checking, downloading, or with a download ready to install.
         switch phase {
         case .idle, .upToDate, .available, .failed: break
         case .checking, .downloading, .downloaded: return
         }
-        guard UpdateSchedule.isDue(now: Date(), lastCheck: lastCheck, lastFailure: lastFailure,
+        guard UpdateSchedule.isDue(now: now, lastCheck: lastCheck, lastFailure: lastFailure,
                                    enabled: defaults.bool(forKey: Keys.automatic)) else { return }
         checkForUpdates(automatic: true)
     }

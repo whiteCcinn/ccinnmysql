@@ -115,7 +115,7 @@ Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
 Choose **CcinnMysql → Check for Updates…**. If a newer release exists, CcinnMysql shows what's new. **Download & Open** saves the disk image to your Downloads folder, checks it against the release's `SHA256SUMS.txt`, and opens it. Quit CcinnMysql, then drag the new version onto **Applications**.
 
-CcinnMysql also checks quietly once a day; turn this off in **Settings → General → Updates**. The check contacts only GitHub's public releases API, and you can **Skip This Version**.
+CcinnMysql also checks quietly once a day; turn this off in **Settings → General → Updates**. The check contacts only GitHub: its public releases API or, when that refuses (its limit is shared by everyone behind one address), the latest release's link and files. A check that got no answer is repeated after an hour. You can **Skip This Version**.
 
 The project page, release notes and issue tracker are also in the **Help** menu and the About window.
 
